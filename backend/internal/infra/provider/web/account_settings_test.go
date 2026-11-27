@@ -238,3 +238,72 @@ func grpcWebTrailerFrame(status string) []byte {
 	copy(frame[5:], payload)
 	return frame
 }
+
+func TestWebAccountSettingsDisplayNameAndDynamicActionRefresh(t *testing.T) {
+	t.Parallel()
+	const (
+		refreshedStateAction   = "1111111111111111111111111111111111111111"
+		refreshedSetNameAction = "2222222222222222222222222222222222222222"
+	)
+	var stateAttempts, setNameAttempts, chunkFetches atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch {
+		case request.Method == http.MethodGet && request.URL.Path == "/":
+			writer.Header().Set("Content-Type", "text/html")
+			_, _ = writer.Write([]byte(`<html><head><script src="/_next/static/chunks/actions-123.js"></script></head></html>`))
+		case request.Method == http.MethodGet && request.URL.Path == "/_next/static/chunks/actions-123.js":
+			chunkFetches.Add(1)
+			writer.Header().Set("Content-Type", "application/javascript")
+			_, _ = writer.Write([]byte(
+				`let a=(0,x.createServerReference)("` + refreshedStateAction + `",x.callServer,void 0,x.findSourceMapURL,"getInitialSessionData");` +
+					`let b=(0,x.createServerReference)("` + refreshedSetNameAction + `",x.callServer,void 0,x.findSourceMapURL,"setUserName");`,
+			))
+		case request.Method == http.MethodPost && request.URL.Path == "/":
+			action := request.Header.Get("Next-Action")
+			switch action {
+			case webServerActionState:
+				stateAttempts.Add(1)
+				writer.WriteHeader(http.StatusConflict)
+				_, _ = writer.Write([]byte("Server Action unavailable."))
+			case refreshedStateAction:
+				stateAttempts.Add(1)
+				writer.WriteHeader(http.StatusOK)
+				_, _ = writer.Write([]byte("0:{\"a\":\"$@1\"}\n1:{\"user\":{\"userId\":\"u1\",\"givenName\":\"Alice\",\"familyName\":\"Reed\"}}\n"))
+			case refreshedSetNameAction:
+				setNameAttempts.Add(1)
+				writer.WriteHeader(http.StatusOK)
+				_, _ = writer.Write([]byte("0:{\"a\":\"$@1\"}\n1:{\"userId\":\"u1\",\"givenName\":\"Morgan\",\"familyName\":\"Hayes\"}\n"))
+			default:
+				writer.WriteHeader(http.StatusConflict)
+				_, _ = writer.Write([]byte("Server Action unavailable."))
+			}
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	cipher, err := security.NewCipher(base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encryptedToken, _ := cipher.Encrypt("test-sso")
+	adapter := NewAdapter(Config{BaseURL: server.URL}, infraegress.NewManager(egressRepositoryStub{}, cipher), cipher, nil, nil)
+	credential := account.Credential{
+		ID: 5, Provider: account.ProviderConsole, AuthType: account.AuthTypeSSO, EncryptedAccessToken: encryptedToken,
+	}
+
+	given, family, err := adapter.DisplayName(context.Background(), credential)
+	if err != nil {
+		t.Fatalf("DisplayName err = %v", err)
+	}
+	if given != "Alice" || family != "Reed" {
+		t.Fatalf("DisplayName = (%q, %q), want (Alice, Reed)", given, family)
+	}
+	if err := adapter.SetDisplayName(context.Background(), credential, "Morgan", "Hayes"); err != nil {
+		t.Fatalf("SetDisplayName err = %v", err)
+	}
+	if stateAttempts.Load() != 2 || setNameAttempts.Load() != 1 || chunkFetches.Load() != 1 {
+		t.Fatalf("counts state=%d setName=%d chunks=%d, want 2/1/1", stateAttempts.Load(), setNameAttempts.Load(), chunkFetches.Load())
+	}
+}

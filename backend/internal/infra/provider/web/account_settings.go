@@ -9,7 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/domain/account"
@@ -28,15 +30,78 @@ const (
 
 	// Grok Web 的资料设置不是 REST，而是 Next.js Server Action：
 	//   POST https://grok.com/  + Next-Action 头 + text/plain body
-	// 下面三个 action id 是 2026-10 抓包实测的构建常量，上游重新发版后可能变化；
-	// 失效时的表现是响应体里出现 "error" 字段（不会返回非 2xx）。
-	webServerActionState        = "00fad60341437f6ebf62636b07e6bb0eeeaef04182"
-	webServerActionSetName      = "7f8e273c2dfe9af53c782c9e38214d7ce55d938601"
-	webServerActionSetBirthDate = "7f3c642562b678da31a68ea7746e0b6e58b8fdf190"
+	// 下面三个 action id 是 2026-11 抓包实测的默认构建常量；上游重新发版后若返回
+	// 409 Server Action unavailable，运行时会自动从 grok.com 前端 JS chunk 重新发现并刷新。
+	webServerActionNameState        = "getInitialSessionData"
+	webServerActionNameSetName      = "setUserName"
+	webServerActionNameSetBirthDate = "setBirthDate"
+
+	webServerActionState        = "0057efd317d98c8d48b2f8eaf67e2b52f59a6b84e9"
+	webServerActionSetName      = "7f90d8dc52815f42cdbfec7f5539131d9d9f8c8cfc"
+	webServerActionSetBirthDate = "7f35064b4cba277027fdc38911a2fe81dc312b8858"
 	webNextRouterStateTree      = `["",{"children":["__PAGE__",{},null,null,0]},null,null,16]`
 	webOfficialBaseURL          = "https://grok.com"
 	webDisplayNameMaxLength     = 129
+
+	webServerActionDiscoveryTimeout     = 20 * time.Second
+	webServerActionDiscoveryCooldown    = 30 * time.Second
+	webServerActionDiscoveryMaxChunks   = 200
+	webServerActionDiscoveryConcurrency = 8
+	webServerActionHTMLBodyLimit        = 2 << 20
+	webServerActionChunkBodyLimit       = 2 << 20
 )
+
+var (
+	webNextChunkURLPattern     = regexp.MustCompile(`(?:https?://[^"'\s<>\\]+)?/_next/static/chunks/[^"'\s<>\\]+\.js`)
+	webServerReferencePattern  = regexp.MustCompile(`createServerReference\)\("([0-9a-fA-F]{32,64})"[^)]{0,160}"(getInitialSessionData|setUserName|setBirthDate)"`)
+)
+
+type webServerActionCache struct {
+	mu          sync.RWMutex
+	refreshMu   sync.Mutex
+	ids         map[string]string
+	lastRefresh time.Time
+}
+
+func newWebServerActionCache() *webServerActionCache {
+	return &webServerActionCache{
+		ids: map[string]string{
+			webServerActionNameState:        webServerActionState,
+			webServerActionNameSetName:      webServerActionSetName,
+			webServerActionNameSetBirthDate: webServerActionSetBirthDate,
+		},
+	}
+}
+
+func (c *webServerActionCache) Get(name, fallback string) string {
+	if c == nil || name == "" {
+		return fallback
+	}
+	c.mu.RLock()
+	id := c.ids[name]
+	c.mu.RUnlock()
+	if id != "" {
+		return id
+	}
+	return fallback
+}
+
+func (c *webServerActionCache) SetAll(discovered map[string]string, now time.Time) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.ids == nil {
+		c.ids = make(map[string]string, len(discovered))
+	}
+	for k, v := range discovered {
+		if k != "" && v != "" {
+			c.ids[k] = v
+		}
+	}
+	c.lastRefresh = now
+	c.mu.Unlock()
+}
 
 var (
 	acceptTermsBody = []byte{0x00, 0x00, 0x00, 0x00, 0x02, 0x10, 0x01}
@@ -93,13 +158,14 @@ func (a *Adapter) DisplayName(ctx context.Context, credential account.Credential
 	baseURL := a.webBaseURL()
 	var body []byte
 	err := a.runWebAccountSetting(ctx, credential, webAccountSettingRequest{
-		endpoint:     baseURL + "/",
-		body:         []byte("[]"),
-		contentType:  "text/plain;charset=UTF-8",
-		origin:       baseURL,
-		referer:      baseURL + "/",
-		serverAction: webServerActionState,
-		captureBody:  &body,
+		endpoint:         baseURL + "/",
+		body:             []byte("[]"),
+		contentType:      "text/plain;charset=UTF-8",
+		origin:           baseURL,
+		referer:          baseURL + "/",
+		serverAction:     webServerActionState,
+		serverActionName: webServerActionNameState,
+		captureBody:      &body,
 	})
 	if err != nil {
 		return "", "", err
@@ -130,13 +196,14 @@ func (a *Adapter) SetDisplayName(ctx context.Context, credential account.Credent
 	baseURL := a.webBaseURL()
 	var body []byte
 	err = a.runWebAccountSetting(ctx, credential, webAccountSettingRequest{
-		endpoint:     baseURL + "/",
-		body:         payload,
-		contentType:  "text/plain;charset=UTF-8",
-		origin:       baseURL,
-		referer:      baseURL + "/",
-		serverAction: webServerActionSetName,
-		captureBody:  &body,
+		endpoint:         baseURL + "/",
+		body:             payload,
+		contentType:      "text/plain;charset=UTF-8",
+		origin:           baseURL,
+		referer:          baseURL + "/",
+		serverAction:     webServerActionSetName,
+		serverActionName: webServerActionNameSetName,
+		captureBody:      &body,
 	})
 	if err != nil {
 		return err
@@ -266,6 +333,8 @@ type webAccountSettingRequest struct {
 	withoutCF   bool
 	// serverAction 非空时按 Next.js Server Action 发送（POST grok.com/ + Next-Action 头）。
 	serverAction string
+	// serverActionName 是前端 createServerReference 注册的函数名，用于在 409 失效时动态刷新 action ID。
+	serverActionName string
 	// captureBody 非空时把 2xx 响应体回填出来（Server Action 的返回值在这里）。
 	captureBody *[]byte
 }
@@ -325,8 +394,10 @@ func (a *Adapter) executeWebAccountSetting(ctx context.Context, token string, le
 		if input.connectES {
 			request.Header.Set("x-user-agent", "connect-es/2.1.1")
 		}
+		actionID := ""
 		if input.serverAction != "" {
-			request.Header.Set("Next-Action", input.serverAction)
+			actionID = a.resolveWebServerActionID(input.serverActionName, input.serverAction)
+			request.Header.Set("Next-Action", actionID)
 			request.Header.Set("Next-Router-State-Tree", url.QueryEscape(webNextRouterStateTree))
 		}
 		if input.statsig {
@@ -351,6 +422,11 @@ func (a *Adapter) executeWebAccountSetting(ctx context.Context, token string, le
 		if response.StatusCode == http.StatusForbidden && input.statsig && attempt == 0 && a.invalidateSignedStatsig(http.MethodPost, input.endpoint) {
 			continue
 		}
+		if input.serverActionName != "" && attempt == 0 && isStaleServerActionResponse(response.StatusCode, body) {
+			if refreshed := a.refreshWebServerActionIDs(ctx, lease, input.origin, input.serverActionName, actionID); refreshed != "" && refreshed != actionID {
+				continue
+			}
+		}
 		a.egress.Feedback(context.WithoutCancel(ctx), lease.NodeID, response.StatusCode, nil)
 		if response.StatusCode == http.StatusUnauthorized {
 			return provider.ErrUnauthorized
@@ -374,7 +450,165 @@ func (a *Adapter) executeWebAccountSetting(ctx context.Context, token string, le
 		}
 		return nil
 	}
-	return fmt.Errorf("Grok Web Statsig 刷新后仍被拒绝")
+	return fmt.Errorf("Grok Web 账号设置重试后仍失败")
+}
+
+func (a *Adapter) resolveWebServerActionID(name, fallback string) string {
+	if a.serverActions == nil || name == "" {
+		return fallback
+	}
+	return a.serverActions.Get(name, fallback)
+}
+
+func isStaleServerActionResponse(status int, body []byte) bool {
+	if status == http.StatusConflict {
+		return true
+	}
+	if (status == http.StatusOK || status == http.StatusBadRequest) && bytes.Contains(bytes.ToLower(body), []byte("server action")) {
+		return true
+	}
+	return false
+}
+
+func (a *Adapter) refreshWebServerActionIDs(ctx context.Context, lease *infraegress.Lease, origin, targetName, failedID string) string {
+	if a.serverActions == nil || lease == nil || origin == "" || targetName == "" {
+		return ""
+	}
+	a.serverActions.refreshMu.Lock()
+	defer a.serverActions.refreshMu.Unlock()
+
+	if current := a.serverActions.Get(targetName, ""); current != "" && current != failedID {
+		return current
+	}
+	a.serverActions.mu.RLock()
+	lastRefresh := a.serverActions.lastRefresh
+	a.serverActions.mu.RUnlock()
+	if !lastRefresh.IsZero() && time.Since(lastRefresh) < webServerActionDiscoveryCooldown {
+		return a.serverActions.Get(targetName, "")
+	}
+
+	discoverCtx, cancel := context.WithTimeout(ctx, webServerActionDiscoveryTimeout)
+	defer cancel()
+
+	discovered := a.discoverWebServerActionIDs(discoverCtx, lease, origin)
+	if len(discovered) > 0 {
+		a.serverActions.SetAll(discovered, time.Now())
+		a.log().Info("web_server_actions_refreshed", "count", len(discovered), "target", targetName)
+	}
+	return a.serverActions.Get(targetName, "")
+}
+
+func (a *Adapter) discoverWebServerActionIDs(ctx context.Context, lease *infraegress.Lease, origin string) map[string]string {
+	baseURL := strings.TrimRight(origin, "/")
+	htmlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/", nil)
+	if err != nil {
+		return nil
+	}
+	htmlReq.Header.Set("User-Agent", lease.UserAgent)
+	htmlReq.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	htmlReq.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	browserheaders.ApplyChromiumClientHints(htmlReq.Header, lease.UserAgent)
+	htmlResp, err := lease.Do(htmlReq)
+	if err != nil {
+		return nil
+	}
+	htmlBody, err := io.ReadAll(io.LimitReader(htmlResp.Body, webServerActionHTMLBodyLimit))
+	_ = htmlResp.Body.Close()
+	if err != nil || htmlResp.StatusCode < 200 || htmlResp.StatusCode >= 300 {
+		return nil
+	}
+
+	chunkURLs := extractNextChunkURLs(baseURL, htmlBody)
+	if len(chunkURLs) == 0 {
+		return nil
+	}
+	if len(chunkURLs) > webServerActionDiscoveryMaxChunks {
+		chunkURLs = chunkURLs[:webServerActionDiscoveryMaxChunks]
+	}
+
+	scanCtx, cancelScan := context.WithCancel(ctx)
+	defer cancelScan()
+
+	var (
+		mu         sync.Mutex
+		discovered = make(map[string]string, 3)
+		jobs       = make(chan string, len(chunkURLs))
+		wg         sync.WaitGroup
+	)
+	for _, chunkURL := range chunkURLs {
+		jobs <- chunkURL
+	}
+	close(jobs)
+
+	workers := webServerActionDiscoveryConcurrency
+	if len(chunkURLs) < workers {
+		workers = len(chunkURLs)
+	}
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for chunkURL := range jobs {
+				if scanCtx.Err() != nil {
+					return
+				}
+				req, reqErr := http.NewRequestWithContext(scanCtx, http.MethodGet, chunkURL, nil)
+				if reqErr != nil {
+					continue
+				}
+				req.Header.Set("User-Agent", lease.UserAgent)
+				req.Header.Set("Accept", "*/*")
+				resp, doErr := lease.Do(req)
+				if doErr != nil {
+					continue
+				}
+				body, readErr := io.ReadAll(io.LimitReader(resp.Body, webServerActionChunkBodyLimit))
+				_ = resp.Body.Close()
+				if readErr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+					continue
+				}
+				matches := webServerReferencePattern.FindAllSubmatch(body, -1)
+				if len(matches) == 0 {
+					continue
+				}
+				mu.Lock()
+				for _, m := range matches {
+					if len(m) == 3 {
+						discovered[string(m[2])] = string(m[1])
+					}
+				}
+				done := len(discovered) >= 3
+				mu.Unlock()
+				if done {
+					cancelScan()
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return discovered
+}
+
+func extractNextChunkURLs(baseURL string, html []byte) []string {
+	matches := webNextChunkURLPattern.FindAll(html, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(matches))
+	urls := make([]string, 0, len(matches))
+	for _, raw := range matches {
+		value := string(raw)
+		if strings.HasPrefix(value, "/") {
+			value = strings.TrimRight(baseURL, "/") + value
+		}
+		if _, exists := seen[value]; exists {
+			continue
+		}
+		seen[value] = struct{}{}
+		urls = append(urls, value)
+	}
+	return urls
 }
 
 func validateAccountSettingGRPCStatus(response *http.Response, body []byte) error {
