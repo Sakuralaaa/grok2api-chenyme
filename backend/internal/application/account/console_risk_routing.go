@@ -151,11 +151,56 @@ func (s *Service) ClearConsoleRiskRoutingBlocks(ctx context.Context, consoleAcco
 	return affectedWebIDs
 }
 
+// applyWebOnlyRiskRoutingBlocks persists the Web-side build/image risk blocks
+// for a standalone Web account that is not linked to a Console account.
+func (s *Service) applyWebOnlyRiskRoutingBlocks(ctx context.Context, webAccountID uint64) error {
+	if s == nil || s.accounts == nil || webAccountID == 0 {
+		return nil
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
+	defer cancel()
+	now := s.now().UTC()
+	until := now.Add(consoleRiskRoutedBlockDuration)
+	var firstErr error
+	for _, webModel := range webRiskRoutedBlockedModels {
+		if err := s.accounts.UpsertModelQuotaBlock(writeCtx, accountdomain.ModelQuotaBlock{
+			AccountID:     webAccountID,
+			UpstreamModel: webModel,
+			Reason:        ConsoleRiskRoutedBlockReason,
+			CooldownUntil: until,
+			UpdatedAt:     now,
+		}); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if s.logger != nil {
+		s.logger.Warn(
+			"web_standalone_risk_routing_blocks_applied",
+			"web_account_id", webAccountID,
+			"web_models", webRiskRoutedBlockedModels,
+			"cooldown", consoleRiskRoutedBlockDuration.String(),
+		)
+	}
+	return firstErr
+}
+
+func (s *Service) clearWebOnlyRiskRoutingBlocks(ctx context.Context, webAccountID uint64) {
+	if s == nil || s.accounts == nil || webAccountID == 0 {
+		return
+	}
+	cleaner, ok := s.accounts.(modelQuotaBlockCleaner)
+	if !ok {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialStateWriteTimeout)
+	defer cancel()
+	_ = cleaner.DeleteModelQuotaBlocksByReason(writeCtx, webAccountID, ConsoleRiskRoutedBlockReason)
+}
+
 // ProbeConsoleRiskRoutedBestEffort runs the zero-cost Console grok-4.7 search
 // tool probe during quota sync so risk-routed accounts are shielded before
-// live requests hit them. When invoked for a Web account that is linked to a
-// Console account, it probes the linked Console account (cached in-memory) so
-// both Console-then-Web and Web-then-Console import orders stay consistent.
+// live requests hit them. Works for Console accounts, linked Web accounts, and
+// standalone Web accounts (which share the exact same xAI SSO token).
 func (s *Service) ProbeConsoleRiskRoutedBestEffort(ctx context.Context, accountID uint64) {
 	if s == nil || s.accounts == nil || s.providers == nil || accountID == 0 || ctx.Err() != nil {
 		return
@@ -169,10 +214,12 @@ func (s *Service) ProbeConsoleRiskRoutedBestEffort(ctx context.Context, accountI
 		return
 	}
 
-	target := credential
+	var consoleTarget *accountdomain.Credential
+	var standaloneWebID uint64
 	switch credential.Provider {
 	case accountdomain.ProviderConsole:
-		// Probe this Console account directly.
+		targetCopy := credential
+		consoleTarget = &targetCopy
 	case accountdomain.ProviderWeb:
 		var linkedConsoleID uint64
 		for _, linked := range credential.LinkedAccounts {
@@ -181,36 +228,51 @@ func (s *Service) ProbeConsoleRiskRoutedBestEffort(ctx context.Context, accountI
 				break
 			}
 		}
-		if linkedConsoleID == 0 {
-			return
+		if linkedConsoleID != 0 {
+			if linkedCred, getErr := s.accounts.Get(ctx, linkedConsoleID); getErr == nil && linkedCred.Provider == accountdomain.ProviderConsole {
+				consoleTarget = &linkedCred
+			}
 		}
-		linkedCred, getErr := s.accounts.Get(ctx, linkedConsoleID)
-		if getErr != nil || linkedCred.Provider != accountdomain.ProviderConsole {
-			return
+		if consoleTarget == nil {
+			// Standalone Web account (not linked to Console): probe directly
+			// with its own SSO token using a synthetic Console credential view.
+			standaloneWebID = credential.ID
+			probeCopy := credential
+			probeCopy.Provider = accountdomain.ProviderConsole
+			consoleTarget = &probeCopy
 		}
-		target = linkedCred
 	default:
 		return
 	}
 
-	if target.AuthType != accountdomain.AuthTypeSSO || strings.TrimSpace(target.EncryptedAccessToken) == "" {
+	if consoleTarget == nil || consoleTarget.AuthType != accountdomain.AuthTypeSSO || strings.TrimSpace(consoleTarget.EncryptedAccessToken) == "" {
 		return
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, consoleRiskProbeTimeout)
 	defer cancel()
-	result, probeErr := prober.ProbeConsoleRiskRouted(probeCtx, target)
+	result, probeErr := prober.ProbeConsoleRiskRouted(probeCtx, *consoleTarget)
 	if probeErr != nil {
 		if !errors.Is(probeErr, context.Canceled) && s.logger != nil {
-			s.logger.Debug("console_risk_probe_inconclusive", "account_id", target.ID, "error", probeErr)
+			s.logger.Debug("console_risk_probe_inconclusive", "account_id", consoleTarget.ID, "error", probeErr)
 		}
 		return
 	}
 	switch result {
 	case provider.ConsoleRiskProbeRouted:
-		if _, applyErr := s.ApplyConsoleRiskRoutingBlocks(ctx, target.ID, consoleRiskProbeModel); applyErr != nil && s.logger != nil {
-			s.logger.Warn("console_risk_routing_blocks_failed", "account_id", target.ID, "error", applyErr)
+		if standaloneWebID != 0 {
+			if applyErr := s.applyWebOnlyRiskRoutingBlocks(ctx, standaloneWebID); applyErr != nil && s.logger != nil {
+				s.logger.Warn("web_standalone_risk_routing_blocks_failed", "account_id", standaloneWebID, "error", applyErr)
+			}
+			return
+		}
+		if _, applyErr := s.ApplyConsoleRiskRoutingBlocks(ctx, consoleTarget.ID, consoleRiskProbeModel); applyErr != nil && s.logger != nil {
+			s.logger.Warn("console_risk_routing_blocks_failed", "account_id", consoleTarget.ID, "error", applyErr)
 		}
 	case provider.ConsoleRiskProbeHealthy:
-		s.ClearConsoleRiskRoutingBlocks(ctx, target.ID)
+		if standaloneWebID != 0 {
+			s.clearWebOnlyRiskRoutingBlocks(ctx, standaloneWebID)
+			return
+		}
+		s.ClearConsoleRiskRoutingBlocks(ctx, consoleTarget.ID)
 	}
 }

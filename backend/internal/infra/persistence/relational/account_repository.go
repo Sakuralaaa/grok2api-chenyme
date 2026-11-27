@@ -113,9 +113,25 @@ func (r *AccountRepository) List(ctx context.Context, input repository.AccountLi
 	}
 	switch input.Filter.Risk {
 	case "flagged":
-		query = query.Where("EXISTS (SELECT 1 FROM account_credentials credential WHERE credential.account_id = provider_accounts.id AND credential.build_bot_flag_source IN (1,2))")
+		if input.Filter.Provider == string(account.ProviderWeb) || input.Filter.Provider == string(account.ProviderConsole) {
+			now := input.Filter.Now
+			if now.IsZero() {
+				now = time.Now().UTC()
+			}
+			query = query.Where("EXISTS (SELECT 1 FROM account_model_quota_blocks block WHERE block.account_id = provider_accounts.id AND block.reason = 'console_risk_routed' AND block.cooldown_until > ?)", now.UTC())
+		} else {
+			query = query.Where("EXISTS (SELECT 1 FROM account_credentials credential WHERE credential.account_id = provider_accounts.id AND credential.build_bot_flag_source IN (1,2))")
+		}
 	case "normal":
-		query = query.Where("NOT EXISTS (SELECT 1 FROM account_credentials credential WHERE credential.account_id = provider_accounts.id AND credential.build_bot_flag_source IN (1,2))")
+		if input.Filter.Provider == string(account.ProviderWeb) || input.Filter.Provider == string(account.ProviderConsole) {
+			now := input.Filter.Now
+			if now.IsZero() {
+				now = time.Now().UTC()
+			}
+			query = query.Where("NOT EXISTS (SELECT 1 FROM account_model_quota_blocks block WHERE block.account_id = provider_accounts.id AND block.reason = 'console_risk_routed' AND block.cooldown_until > ?)", now.UTC())
+		} else {
+			query = query.Where("NOT EXISTS (SELECT 1 FROM account_credentials credential WHERE credential.account_id = provider_accounts.id AND credential.build_bot_flag_source IN (1,2))")
+		}
 	}
 	query = applyWebAgreementFilter(query, input.Filter.Agreement)
 	query = applyAssociationFilter(query, input.Filter.Provider, input.Filter.Association)

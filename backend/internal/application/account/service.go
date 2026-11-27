@@ -563,7 +563,7 @@ func (s *Service) List(ctx context.Context, page, pageSize int, search string, f
 		!egressValid ||
 		!oneOf(filter.Renewal, "", "refreshable", "unrefreshable") ||
 		!oneOf(filter.Risk, "", "flagged", "normal") ||
-		(filter.Risk != "" && filter.Provider != string(accountdomain.ProviderBuild)) ||
+		(filter.Risk != "" && filter.Provider == "") ||
 		!oneOf(filter.Agreement, "", "nsfwEnabled", "nsfwDisabled", "termsAccepted", "termsNotAccepted", "allAccepted", "allNotAccepted") ||
 		(filter.Agreement != "" && filter.Provider != string(accountdomain.ProviderWeb)) ||
 		!validAssociationFilter(filter.Provider, filter.Association) ||
@@ -583,7 +583,9 @@ func (s *Service) List(ctx context.Context, page, pageSize int, search string, f
 		EmailDomain: strings.ToLower(strings.TrimSpace(filter.EmailDomain)), Now: s.now(),
 	}
 	if filter.Risk != "" {
-		if _, ok := s.accounts.(buildBotFlagIndexRepository); ok {
+		if filter.Provider != string(accountdomain.ProviderBuild) {
+			repositoryFilter.Risk = filter.Risk
+		} else if _, ok := s.accounts.(buildBotFlagIndexRepository); ok {
 			repositoryFilter.Risk = filter.Risk
 		} else {
 			flaggedIDs, err := s.buildBotFlaggedAccountIDs(ctx)

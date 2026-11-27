@@ -244,4 +244,65 @@ func TestWebRefreshQuotaInheritsLinkedConsoleRiskBlocks(t *testing.T) {
 	if supported["grok-chat-fast"] != 1 || supported["grok-chat-build"] != 0 || supported["grok-imagine-image"] != 0 {
 		t.Fatalf("unexpected Web route SupportedAccounts: %#v", supported)
 	}
+
+	// Verify Web risk filter separates shielded (flagged) vs available (normal) accounts.
+	flagged, flaggedTotal, err := service.List(ctx, 1, 20, "", ListFilter{Provider: string(accountdomain.ProviderWeb), Risk: "flagged"})
+	if err != nil || flaggedTotal != 1 || len(flagged) != 1 || flagged[0].Credential.ID != webCred.ID {
+		t.Fatalf("flagged Web list = %d/%d err = %v", len(flagged), flaggedTotal, err)
+	}
+	normal, normalTotal, err := service.List(ctx, 1, 20, "", ListFilter{Provider: string(accountdomain.ProviderWeb), Risk: "normal"})
+	if err != nil || normalTotal != 0 || len(normal) != 0 {
+		t.Fatalf("normal Web list = %d/%d err = %v", len(normal), normalTotal, err)
+	}
+}
+
+func TestStandaloneWebRefreshQuotaProbesRiskRoutingDirectly(t *testing.T) {
+	ctx := context.Background()
+	database, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "standalone-web-risk.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	if err := database.InitializeSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	repo := relational.NewAccountRepository(database)
+	webCred, _, err := repo.UpsertByIdentity(ctx, accountdomain.Credential{
+		Provider:             accountdomain.ProviderWeb,
+		AuthType:             accountdomain.AuthTypeSSO,
+		Name:                 "standalone-web",
+		UserID:               "22222222-2222-4222-8222-222222222222",
+		SourceKey:            "sso:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		EncryptedAccessToken: "encrypted-sso",
+		Enabled:              true,
+		AuthStatus:           accountdomain.AuthStatusActive,
+		WebTier:              accountdomain.WebTierBasic,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	consoleAdapter := &stubConsoleRiskProbeAdapter{providerType: accountdomain.ProviderConsole}
+	consoleAdapter.result.Store(int32(provider.ConsoleRiskProbeRouted))
+	webAdapter := &stubConsoleRiskProbeAdapter{providerType: accountdomain.ProviderWeb}
+	service := NewService(repo, nil, nil, nil, provider.NewRegistry(consoleAdapter, webAdapter), nil, nil)
+
+	if _, err := service.RefreshQuota(ctx, webCred.ID); err != nil {
+		t.Fatalf("standalone Web RefreshQuota err = %v", err)
+	}
+	for _, webModel := range webRiskRoutedBlockedModels {
+		if !hasActiveRiskBlock(t, repo, accountdomain.ProviderWeb, webCred.ID, webModel) {
+			t.Fatalf("standalone Web model %q was not blocked", webModel)
+		}
+	}
+
+	consoleAdapter.result.Store(int32(provider.ConsoleRiskProbeHealthy))
+	if _, err := service.RefreshQuota(ctx, webCred.ID); err != nil {
+		t.Fatalf("standalone Web healthy RefreshQuota err = %v", err)
+	}
+	for _, webModel := range webRiskRoutedBlockedModels {
+		if hasActiveRiskBlock(t, repo, accountdomain.ProviderWeb, webCred.ID, webModel) {
+			t.Fatalf("standalone Web model %q was not cleared after healthy probe", webModel)
+		}
+	}
 }
