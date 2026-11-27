@@ -50,6 +50,10 @@ export function AccountNameCell({ account }: { account: AccountDTO }) {
     ...links.filter((linked) => linked.provider !== account.provider).map((linked) => ({ id: linked.id, provider: linked.provider, details: identityDetails(linked.name, linked.email, linked.userId) })),
   ].sort((left, right) => providerOrder[left.provider] - providerOrder[right.provider]);
 
+  const riskRoutedBlock = account.provider !== "grok_build"
+    ? account.modelQuotaBlocks?.find((block) => block.reason === "console_risk_routed")
+    : undefined;
+
   return (
     <div className="flex min-h-9 min-w-0 flex-col justify-center gap-0.5">
       <div className="flex min-w-0 items-center gap-1.5">
@@ -122,7 +126,7 @@ export function AccountNameCell({ account }: { account: AccountDTO }) {
             </span>
           </>
         ) : null}
-        {account.buildBotFlagged ? (
+        {account.buildBotFlagged || riskRoutedBlock ? (
           <>
             <span className="mx-2 h-3 w-px shrink-0 bg-border" aria-hidden="true" />
             <Tooltip>
@@ -131,7 +135,7 @@ export function AccountNameCell({ account }: { account: AccountDTO }) {
                   tabIndex={0}
                   aria-label={t("accounts.botRisk")}
                   className={
-                    account.buildBotFlagSource === 2
+                    account.buildBotFlagged && account.buildBotFlagSource === 2
                       ? "inline-flex cursor-help text-rose-500 focus-visible:outline-none dark:text-rose-400"
                       : "inline-flex cursor-help text-amber-500 focus-visible:outline-none dark:text-amber-400"
                   }
@@ -140,11 +144,15 @@ export function AccountNameCell({ account }: { account: AccountDTO }) {
                 </span>
               </TooltipTrigger>
               <TooltipContent>
-                {account.buildBotFlagSource === 2
-                  ? t("accounts.botRiskTooltipSource2")
-                  : account.buildBotFlagSource === 1
-                    ? t("accounts.botRiskTooltipSource1")
-                    : t("accounts.botRiskTooltip")}
+                {account.buildBotFlagged
+                  ? account.buildBotFlagSource === 2
+                    ? t("accounts.botRiskTooltipSource2")
+                    : account.buildBotFlagSource === 1
+                      ? t("accounts.botRiskTooltipSource1")
+                      : t("accounts.botRiskTooltip")
+                  : account.provider === "grok_web"
+                    ? t("accounts.webRiskRoutedTooltip", { time: formatDateTime(riskRoutedBlock!.cooldownUntil, i18n.language) })
+                    : t("accounts.consoleRiskRoutedTooltip", { time: formatDateTime(riskRoutedBlock!.cooldownUntil, i18n.language) })}
               </TooltipContent>
             </Tooltip>
           </>

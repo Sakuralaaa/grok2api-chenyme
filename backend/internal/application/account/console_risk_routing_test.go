@@ -8,8 +8,10 @@ import (
 	"time"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
+	modeldomain "github.com/chenyme/grok2api/backend/internal/domain/model"
 	"github.com/chenyme/grok2api/backend/internal/infra/persistence/relational"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
+	"github.com/chenyme/grok2api/backend/internal/repository"
 )
 
 type stubConsoleRiskProbeAdapter struct {
@@ -55,7 +57,7 @@ func (a *stubConsoleRiskProbeAdapter) ProbeConsoleRiskRouted(_ context.Context, 
 	return provider.ConsoleRiskProbeResult(a.result.Load()), nil
 }
 
-func setupConsoleRiskTestDB(t *testing.T) (*relational.AccountRepository, accountdomain.Credential, accountdomain.Credential) {
+func setupConsoleRiskTestDB(t *testing.T) (*relational.Database, *relational.AccountRepository, accountdomain.Credential, accountdomain.Credential) {
 	t.Helper()
 	ctx := context.Background()
 	database, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "console-risk.db"))
@@ -98,7 +100,7 @@ func setupConsoleRiskTestDB(t *testing.T) (*relational.AccountRepository, accoun
 	if err := repo.ReconcileProviderLinks(ctx, consoleCred.ID); err != nil {
 		t.Fatal(err)
 	}
-	return repo, consoleCred, webCred
+	return database, repo, consoleCred, webCred
 }
 
 func hasActiveRiskBlock(t *testing.T, repo *relational.AccountRepository, p accountdomain.Provider, accountID uint64, model string) bool {
@@ -117,7 +119,7 @@ func hasActiveRiskBlock(t *testing.T, repo *relational.AccountRepository, p acco
 
 func TestConsoleRiskProbeBlocksConsoleGrok47AndLinkedWebMediaAndBuild(t *testing.T) {
 	ctx := context.Background()
-	repo, consoleCred, webCred := setupConsoleRiskTestDB(t)
+	_, repo, consoleCred, webCred := setupConsoleRiskTestDB(t)
 
 	consoleAdapter := &stubConsoleRiskProbeAdapter{providerType: accountdomain.ProviderConsole}
 	consoleAdapter.result.Store(int32(provider.ConsoleRiskProbeRouted))
@@ -182,12 +184,21 @@ func TestConsoleRiskProbeBlocksConsoleGrok47AndLinkedWebMediaAndBuild(t *testing
 
 func TestWebRefreshQuotaInheritsLinkedConsoleRiskBlocks(t *testing.T) {
 	ctx := context.Background()
-	repo, consoleCred, webCred := setupConsoleRiskTestDB(t)
+	db, repo, consoleCred, webCred := setupConsoleRiskTestDB(t)
+	auditRepo := relational.NewAuditRepository(db)
+	modelRepo := relational.NewModelRepository(db)
+	if err := modelRepo.ReplaceProviderRoutes(ctx, accountdomain.ProviderWeb, []modeldomain.Route{
+		{PublicID: "Web/grok-chat-fast", Provider: accountdomain.ProviderWeb, UpstreamModel: "grok-chat-fast", Capability: modeldomain.CapabilityChat, Enabled: true},
+		{PublicID: "Web/grok-chat-build", Provider: accountdomain.ProviderWeb, UpstreamModel: "grok-chat-build", Capability: modeldomain.CapabilityChat, Enabled: true},
+		{PublicID: "Web/grok-imagine-image-lite", Provider: accountdomain.ProviderWeb, UpstreamModel: "grok-imagine-image", Capability: modeldomain.CapabilityImage, Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	consoleAdapter := &stubConsoleRiskProbeAdapter{providerType: accountdomain.ProviderConsole}
 	consoleAdapter.result.Store(int32(provider.ConsoleRiskProbeRouted))
 	webAdapter := &stubConsoleRiskProbeAdapter{providerType: accountdomain.ProviderWeb}
-	service := NewService(repo, nil, nil, nil, provider.NewRegistry(consoleAdapter, webAdapter), nil, nil)
+	service := NewService(repo, auditRepo, nil, nil, provider.NewRegistry(consoleAdapter, webAdapter), nil, nil)
 
 	// Refreshing the Web account should probe its linked Console account and apply blocks to both.
 	if _, err := service.RefreshQuota(ctx, webCred.ID); err != nil {
@@ -200,5 +211,37 @@ func TestWebRefreshQuotaInheritsLinkedConsoleRiskBlocks(t *testing.T) {
 		if !hasActiveRiskBlock(t, repo, accountdomain.ProviderWeb, webCred.ID, webModel) {
 			t.Fatalf("Web model %q was not blocked during Web RefreshQuota", webModel)
 		}
+	}
+
+	// Verify active model quota blocks are hydrated into List views.
+	views, total, err := service.List(ctx, 1, 20, "", ListFilter{Provider: string(accountdomain.ProviderWeb)})
+	if err != nil || total != 1 || len(views) != 1 {
+		t.Fatalf("List Web views = %d/%d err = %v", len(views), total, err)
+	}
+	foundBuildBlock := false
+	for _, block := range views[0].ModelQuotaBlocks {
+		if block.UpstreamModel == "grok-chat-build" && block.Reason == ConsoleRiskRoutedBlockReason {
+			foundBuildBlock = true
+		}
+	}
+	if !foundBuildBlock {
+		t.Fatalf("expected grok-chat-build risk block in Web view, got %#v", views[0].ModelQuotaBlocks)
+	}
+
+	// Verify ModelRepository availability counts exclude console_risk_routed accounts
+	// for grok-chat-build and grok-imagine-image while keeping grok-chat-fast available.
+	routes, _, err := modelRepo.List(ctx, repository.ModelListQuery{
+		Page:   repository.PageQuery{Limit: 20},
+		Filter: repository.ModelListFilter{Provider: string(accountdomain.ProviderWeb)},
+	})
+	if err != nil {
+		t.Fatalf("modelRepo.List err = %v", err)
+	}
+	supported := make(map[string]int, len(routes))
+	for _, route := range routes {
+		supported[route.UpstreamModel] = route.SupportedAccounts
+	}
+	if supported["grok-chat-fast"] != 1 || supported["grok-chat-build"] != 0 || supported["grok-imagine-image"] != 0 {
+		t.Fatalf("unexpected Web route SupportedAccounts: %#v", supported)
 	}
 }

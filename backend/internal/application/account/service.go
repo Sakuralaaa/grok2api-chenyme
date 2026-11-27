@@ -196,6 +196,7 @@ type View struct {
 	Billing            *accountdomain.Billing
 	Quota              QuotaView
 	QuotaWindows       []accountdomain.QuotaWindow
+	ModelQuotaBlocks   []accountdomain.ModelQuotaBlock
 	BuildBotFlagged    bool
 	BuildBotFlagSource int
 	// EnabledChanged is request-scoped update metadata. It is not persisted or
@@ -624,6 +625,13 @@ func (s *Service) List(ctx context.Context, page, pageSize int, search string, f
 	if err != nil {
 		return nil, 0, err
 	}
+	var modelQuotaBlocks map[uint64][]accountdomain.ModelQuotaBlock
+	if reader, ok := s.accounts.(modelQuotaBlockReader); ok {
+		modelQuotaBlocks, err = reader.GetActiveModelQuotaBlocks(ctx, accountIDs, s.now().UTC())
+		if err != nil {
+			return nil, 0, err
+		}
+	}
 	views := make([]View, 0, len(values))
 	for _, value := range values {
 		metadata := s.buildBotFlagMetadata(value)
@@ -637,6 +645,7 @@ func (s *Service) List(ctx context.Context, page, pageSize int, search string, f
 		}
 		view.Quota = newQuotaView(view.Billing, observedTokens[value.ID], recovery, value.ObservedModel, value.BuildSuperEntitled && value.Provider == accountdomain.ProviderBuild)
 		view.QuotaWindows = quotaWindows[value.ID]
+		view.ModelQuotaBlocks = modelQuotaBlocks[value.ID]
 		views = append(views, view)
 	}
 	return views, total, nil
@@ -1108,6 +1117,13 @@ func (s *Service) Get(ctx context.Context, id uint64) (View, error) {
 		view.QuotaWindows = windows[id]
 	} else {
 		return View{}, err
+	}
+	if reader, ok := s.accounts.(modelQuotaBlockReader); ok {
+		blocks, err := reader.GetActiveModelQuotaBlocks(ctx, []uint64{id}, s.now().UTC())
+		if err != nil {
+			return View{}, err
+		}
+		view.ModelQuotaBlocks = blocks[id]
 	}
 	return view, nil
 }

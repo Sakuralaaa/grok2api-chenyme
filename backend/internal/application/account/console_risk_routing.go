@@ -37,6 +37,10 @@ type modelQuotaBlockCleaner interface {
 	DeleteModelQuotaBlocksByReason(ctx context.Context, accountID uint64, reason string) error
 }
 
+type modelQuotaBlockReader interface {
+	GetActiveModelQuotaBlocks(ctx context.Context, accountIDs []uint64, now time.Time) (map[uint64][]accountdomain.ModelQuotaBlock, error)
+}
+
 // ApplyConsoleRiskRoutingBlocks durably blocks Console grok-4.7 (plus the
 // triggering Console model if different) and propagates model-level blocks to
 // every linked Grok Web account so it is excluded from Web image generation,

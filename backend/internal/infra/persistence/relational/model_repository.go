@@ -1265,11 +1265,13 @@ func (r *ModelRepository) annotateAvailability(ctx context.Context, values []mod
 	if r.db.dialect == "postgres" {
 		lastSyncedExpression = "CAST(MAX(EXTRACT(EPOCH FROM sync.last_success_at)) AS BIGINT)"
 	}
+	now := time.Now().UTC()
+	const riskNotBlockedPredicate = `NOT EXISTS (SELECT 1 FROM account_model_quota_blocks block WHERE block.account_id = account.id AND block.upstream_model = route.upstream_model AND block.reason = 'console_risk_routed' AND block.cooldown_until > ?)`
 	err := r.db.db.WithContext(ctx).Raw(fmt.Sprintf(`
 		SELECT route.id AS route_id,
 			CASE WHEN COUNT(DISTINCT binding.account_id) > 0
-				THEN COUNT(DISTINCT CASE WHEN account.enabled = TRUE AND account.auth_status = ? AND binding.account_id IS NOT NULL THEN account.id END)
-				ELSE COUNT(DISTINCT CASE WHEN account.enabled = TRUE AND account.auth_status = ? AND (`+modelConsoleStaticSupportAvailabilityExpression+` OR `+modelWebBasicMediaStaticSupportAvailabilityExpression+` OR capability.account_id IS NOT NULL OR `+modelSharedPaidBuildSupportAvailabilityExpression+`) THEN account.id END)
+				THEN COUNT(DISTINCT CASE WHEN account.enabled = TRUE AND account.auth_status = ? AND binding.account_id IS NOT NULL AND `+riskNotBlockedPredicate+` THEN account.id END)
+				ELSE COUNT(DISTINCT CASE WHEN account.enabled = TRUE AND account.auth_status = ? AND (`+modelConsoleStaticSupportAvailabilityExpression+` OR `+modelWebBasicMediaStaticSupportAvailabilityExpression+` OR capability.account_id IS NOT NULL OR `+modelSharedPaidBuildSupportAvailabilityExpression+`) AND `+riskNotBlockedPredicate+` THEN account.id END)
 			END AS supported_accounts,
 			CASE WHEN COUNT(DISTINCT binding.account_id) > 0
 				THEN COUNT(DISTINCT CASE WHEN account.enabled = TRUE AND account.auth_status = ? AND binding.account_id IS NOT NULL AND sync.last_success_at IS NOT NULL THEN account.id END)
@@ -1287,7 +1289,7 @@ func (r *ModelRepository) annotateAvailability(ctx context.Context, values []mod
 		LEFT JOIN account_model_capabilities capability ON capability.account_id = account.id AND capability.upstream_model = route.upstream_model
 		WHERE route.id IN ?
 		GROUP BY route.id
-	`, lastSyncedExpression), account.AuthStatusActive, account.AuthStatusActive, account.AuthStatusActive, account.AuthStatusActive, account.AuthStatusActive, ids).Scan(&rows).Error
+	`, lastSyncedExpression), account.AuthStatusActive, now, account.AuthStatusActive, now, account.AuthStatusActive, account.AuthStatusActive, account.AuthStatusActive, ids).Scan(&rows).Error
 	if err != nil {
 		return err
 	}

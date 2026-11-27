@@ -2434,6 +2434,33 @@ func (r *AccountRepository) DeleteModelQuotaBlocksByReason(ctx context.Context, 
 	return nil
 }
 
+func (r *AccountRepository) GetActiveModelQuotaBlocks(ctx context.Context, accountIDs []uint64, now time.Time) (map[uint64][]account.ModelQuotaBlock, error) {
+	result := make(map[uint64][]account.ModelQuotaBlock, len(accountIDs))
+	if len(accountIDs) == 0 {
+		return result, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var rows []accountModelQuotaBlockModel
+	if err := r.db.db.WithContext(ctx).
+		Where("account_id IN ? AND cooldown_until > ?", accountIDs, now.UTC()).
+		Order("account_id ASC, upstream_model ASC").
+		Find(&rows).Error; err != nil {
+		return nil, mapError(err)
+	}
+	for _, row := range rows {
+		result[row.AccountID] = append(result[row.AccountID], account.ModelQuotaBlock{
+			AccountID:     row.AccountID,
+			UpstreamModel: row.UpstreamModel,
+			Reason:        row.Reason,
+			CooldownUntil: row.CooldownUntil.UTC(),
+			UpdatedAt:     row.UpdatedAt.UTC(),
+		})
+	}
+	return result, nil
+}
+
 func egressLeaseBlockFromModel(row accountEgressLeaseBlockModel) account.EgressLeaseBlock {
 	return account.EgressLeaseBlock{
 		AccountID: row.AccountID, NodeID: row.NodeID, Reason: row.Reason, Version: row.Version,

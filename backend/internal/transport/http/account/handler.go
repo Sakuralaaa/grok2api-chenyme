@@ -332,9 +332,16 @@ type accountResponse struct {
 	EgressNodeID               uint64                  `json:"egressNodeId,omitempty,string"`
 	EgressAssignmentMode       string                  `json:"egressAssignmentMode,omitempty"`
 	ModelSyncFailed            bool                    `json:"modelSyncFailed,omitempty"`
-	Billing                    *billingResponse        `json:"billing,omitempty"`
-	Quota                      quotaResponse           `json:"quota"`
-	QuotaWindows               []quotaWindowResponse   `json:"quotaWindows,omitempty"`
+	Billing                    *billingResponse          `json:"billing,omitempty"`
+	Quota                      quotaResponse             `json:"quota"`
+	QuotaWindows               []quotaWindowResponse     `json:"quotaWindows,omitempty"`
+	ModelQuotaBlocks           []modelQuotaBlockResponse `json:"modelQuotaBlocks,omitempty"`
+}
+
+type modelQuotaBlockResponse struct {
+	UpstreamModel string    `json:"upstreamModel"`
+	Reason        string    `json:"reason"`
+	CooldownUntil time.Time `json:"cooldownUntil"`
 }
 
 type linkedAccountResponse struct {
@@ -1635,6 +1642,13 @@ func newAccountResponse(value accountapp.View) accountResponse {
 			UsagePercent: window.UsagePercent, Breakdown: breakdown,
 			WindowSeconds: window.WindowSeconds, ResetAt: window.ResetAt, SyncedAt: window.SyncedAt,
 			Source: string(window.Source),
+		})
+	}
+	for _, block := range value.ModelQuotaBlocks {
+		result.ModelQuotaBlocks = append(result.ModelQuotaBlocks, modelQuotaBlockResponse{
+			UpstreamModel: block.UpstreamModel,
+			Reason:        block.Reason,
+			CooldownUntil: block.CooldownUntil,
 		})
 	}
 	if !c.ExpiresAt.IsZero() {
