@@ -1,10 +1,15 @@
 package inference
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/chenyme/grok2api/backend/internal/application/gateway"
 	"github.com/gin-gonic/gin"
 )
 
@@ -49,5 +54,38 @@ func TestImageConversationOutputUsesRequestedProtocol(t *testing.T) {
 		if !strings.Contains(recorder.Body.String(), test.want) || !strings.Contains(recorder.Body.String(), "result.png") {
 			t.Fatalf("protocol=%d stream=%v body=%s", test.protocol, test.stream, recorder.Body.String())
 		}
+	}
+}
+
+func TestImageEditJSONImageFieldAcceptsSingleAndArray(t *testing.T) {
+	var singleReq imageEditJSONRequest
+	if err := json.Unmarshal([]byte(`{"model":"grok-imagine-image","prompt":"edit","image":"https://example.com/a.png"}`), &singleReq); err != nil {
+		t.Fatal(err)
+	}
+	if len(singleReq.Image) != 1 || singleReq.Image[0].URL != "https://example.com/a.png" {
+		t.Fatalf("single image = %#v", singleReq.Image)
+	}
+	var arrayReq imageEditJSONRequest
+	if err := json.Unmarshal([]byte(`{"model":"grok-imagine-image","prompt":"edit","image":["https://example.com/a.png",{"url":"https://example.com/b.png"}]}`), &arrayReq); err != nil {
+		t.Fatal(err)
+	}
+	if len(arrayReq.Image) != 2 || arrayReq.Image[0].URL != "https://example.com/a.png" || arrayReq.Image[1].URL != "https://example.com/b.png" {
+		t.Fatalf("array image = %#v", arrayReq.Image)
+	}
+}
+
+func TestWriteConversationImageResultMasksUpstreamCredentialStatus(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	handler := NewHandler(nil, nil, 1<<20)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	finalizedCode := ""
+	handler.writeConversationImageResult(ctx, &gateway.Result{
+		StatusCode: http.StatusUnauthorized,
+		Body:       io.NopCloser(bytes.NewBufferString(`{"error":"upstream unauthorized"}`)),
+		Finalize:   func(_ gateway.Usage, _ string, code string) { finalizedCode = code },
+	}, "grok-imagine-image-2.0", false, streamProtocolChat)
+	if recorder.Code != http.StatusServiceUnavailable || finalizedCode != "upstream_unavailable" {
+		t.Fatalf("status=%d finalized=%q body=%s", recorder.Code, finalizedCode, recorder.Body.String())
 	}
 }

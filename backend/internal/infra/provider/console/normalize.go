@@ -228,6 +228,9 @@ func normalizeReasoning(payload map[string]any, spec ModelSpec) {
 	}
 	effort, _ := reasoning["effort"].(string)
 	effort = normalizeEffort(effort)
+	if effort == "none" && !spec.SupportsReasoningNone {
+		effort = spec.DefaultReasoningEffort
+	}
 	if effort == "" {
 		effort = spec.DefaultReasoningEffort
 	}

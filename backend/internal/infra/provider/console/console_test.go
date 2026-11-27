@@ -51,7 +51,7 @@ func TestCatalogContainsAllConsoleModelsAndAliases(t *testing.T) {
 		{publicID: "Console/grok-4.20-0309-non-reasoning", capability: modeldomain.CapabilityResponses}: "grok-4.20-0309-non-reasoning",
 		{publicID: "Console/grok-4.20-multi-agent-0309", capability: modeldomain.CapabilityResponses}:   "grok-4.20-multi-agent-0309",
 		{publicID: "Console/grok-4.5", capability: modeldomain.CapabilityResponses}:                     "grok-4.5",
-		{publicID: "Console/grok-build-0.1", capability: modeldomain.CapabilityResponses}:               "grok-build-0.1",
+		{publicID: "Console/grok-build-latest", capability: modeldomain.CapabilityResponses}:            "grok-build-latest",
 		{publicID: "Console/grok-imagine-image", capability: modeldomain.CapabilityImage}:               "grok-imagine-image",
 		{publicID: "Console/grok-imagine-image", capability: modeldomain.CapabilityImageEdit}:           "grok-imagine-image",
 		{publicID: "Console/grok-imagine-image-quality", capability: modeldomain.CapabilityImage}:       "grok-imagine-image-quality",
@@ -82,8 +82,8 @@ func TestCatalogContainsAllConsoleModelsAndAliases(t *testing.T) {
 		}
 	}
 	aliases := Aliases()
-	if len(aliases) != 17 {
-		t.Fatalf("aliases = %d, want 17", len(aliases))
+	if len(aliases) != 18 {
+		t.Fatalf("aliases = %d, want 18", len(aliases))
 	}
 	registry := provider.NewRegistry(NewAdapter(Config{}, nil, nil, nil))
 	if registry.SupportsStoredResponses(account.ProviderConsole) {
@@ -92,7 +92,7 @@ func TestCatalogContainsAllConsoleModelsAndAliases(t *testing.T) {
 	for _, name := range []string{
 		"grok-imagine-image-quality-2.0",
 		"grok-4.3-console", "grok-4.20-0309-reasoning-console",
-		"grok-4.20-0309-non-reasoning-console", "grok-4.20-multi-agent-console", "grok-build-console",
+		"grok-4.20-0309-non-reasoning-console", "grok-4.20-multi-agent-console", "grok-build-console", "grok-build-0.1",
 		"grok-4.3-low", "grok-4.3-medium", "grok-4.3-high", "grok-4.3-xhigh",
 		"grok-4.5-console", "grok-4.6-console", "grok-4.7-console",
 		"grok-4.20-multi-agent-low", "grok-4.20-multi-agent-medium", "grok-4.20-multi-agent-high", "grok-4.20-multi-agent-xhigh",

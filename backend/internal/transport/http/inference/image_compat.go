@@ -140,8 +140,10 @@ func parseConversationImageInput(body []byte, protocol streamProtocol) (conversa
 		ResponseFormat json.RawMessage `json:"response_format"`
 		ImageConfig    *struct {
 			Count          *int   `json:"n"`
+			Size           string `json:"size"`
 			AspectRatio    string `json:"aspect_ratio"`
 			Resolution     string `json:"resolution"`
+			Quality        string `json:"quality"`
 			ResponseFormat string `json:"response_format"`
 		} `json:"image_config"`
 	}
@@ -151,24 +153,32 @@ func parseConversationImageInput(body []byte, protocol streamProtocol) (conversa
 	if options.Count != nil {
 		input.count = *options.Count
 	}
-	input.size, input.aspectRatio = options.Size, options.AspectRatio
-	input.resolution, input.quality = options.Resolution, options.Quality
+	input.size = strings.ToLower(strings.TrimSpace(options.Size))
+	input.aspectRatio = strings.ToLower(strings.TrimSpace(options.AspectRatio))
+	input.resolution = strings.ToLower(strings.TrimSpace(options.Resolution))
+	input.quality = strings.ToLower(strings.TrimSpace(options.Quality))
 	var topLevelFormat string
 	_ = json.Unmarshal(options.ResponseFormat, &topLevelFormat)
-	if value := strings.TrimSpace(topLevelFormat); value != "" {
+	if value := strings.ToLower(strings.TrimSpace(topLevelFormat)); value != "" {
 		input.responseFormat = value
 	}
 	if options.ImageConfig != nil {
 		if options.ImageConfig.Count != nil {
 			input.count = *options.ImageConfig.Count
 		}
-		if value := strings.TrimSpace(options.ImageConfig.AspectRatio); value != "" {
+		if value := strings.ToLower(strings.TrimSpace(options.ImageConfig.Size)); value != "" {
+			input.size = value
+		}
+		if value := strings.ToLower(strings.TrimSpace(options.ImageConfig.AspectRatio)); value != "" {
 			input.aspectRatio = value
 		}
-		if value := strings.TrimSpace(options.ImageConfig.Resolution); value != "" {
+		if value := strings.ToLower(strings.TrimSpace(options.ImageConfig.Resolution)); value != "" {
 			input.resolution = value
 		}
-		if value := strings.TrimSpace(options.ImageConfig.ResponseFormat); value != "" {
+		if value := strings.ToLower(strings.TrimSpace(options.ImageConfig.Quality)); value != "" {
+			input.quality = value
+		}
+		if value := strings.ToLower(strings.TrimSpace(options.ImageConfig.ResponseFormat)); value != "" {
 			input.responseFormat = value
 		}
 	}
@@ -249,8 +259,9 @@ func imagePartURL(part map[string]json.RawMessage) (string, error) {
 		case "url":
 			value = source.URL
 		case "base64":
-			if strings.HasPrefix(source.MediaType, "image/") && source.Data != "" {
-				value = "data:" + source.MediaType + ";base64," + source.Data
+			mediaType := strings.ToLower(strings.TrimSpace(source.MediaType))
+			if strings.HasPrefix(mediaType, "image/") && strings.TrimSpace(source.Data) != "" {
+				value = "data:" + mediaType + ";base64," + strings.TrimSpace(source.Data)
 			}
 		}
 	}
@@ -281,6 +292,17 @@ func (h *Handler) writeConversationImageResult(c *gin.Context, result *gateway.R
 		return
 	}
 	if result.StatusCode < 200 || result.StatusCode >= 300 {
+		if isUpstreamCredentialStatus(result.StatusCode) {
+			clientCode := readCredentialErrorCode(result.StatusCode, bytes.NewReader(data))
+			result.Finalize(gateway.Usage{}, "", "upstream_unavailable")
+			_ = result.Body.Close()
+			if protocol == streamProtocolAnthropic {
+				writeAnthropicError(c, http.StatusServiceUnavailable, "overloaded_error", credentialErrorMessage(clientCode), clientCode)
+			} else {
+				writeOpenAIError(c, http.StatusServiceUnavailable, clientCode, credentialErrorMessage(clientCode))
+			}
+			return
+		}
 		code, message := gateway.ClassifyUpstreamHTTPError(result.StatusCode, data)
 		result.Finalize(gateway.Usage{}, "", code)
 		_ = result.Body.Close()

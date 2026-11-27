@@ -138,20 +138,20 @@ type imageEditJSONImage struct {
 }
 
 type imageEditJSONRequest struct {
-	Model           string               `json:"model"`
-	Prompt          string               `json:"prompt"`
-	Image           *imageEditJSONImage  `json:"image"`
-	Images          []imageEditJSONImage `json:"images"`
-	ReferenceImages []imageEditJSONImage `json:"reference_images"`
-	Count           *int                 `json:"n"`
-	Size            string               `json:"size"`
-	AspectRatio     string               `json:"aspect_ratio"`
-	Resolution      string               `json:"resolution"`
-	Quality         string               `json:"quality"`
-	ResponseFormat  string               `json:"response_format"`
-	StorageOptions  json.RawMessage      `json:"storage_options"`
-	Stream          bool                 `json:"stream"`
-	PartialImages   *int                 `json:"partial_images"`
+	Model           string                  `json:"model"`
+	Prompt          string                  `json:"prompt"`
+	Image           imageEditJSONImageField `json:"image"`
+	Images          []imageEditJSONImage    `json:"images"`
+	ReferenceImages []imageEditJSONImage    `json:"reference_images"`
+	Count           *int                    `json:"n"`
+	Size            string                  `json:"size"`
+	AspectRatio     string                  `json:"aspect_ratio"`
+	Resolution      string                  `json:"resolution"`
+	Quality         string                  `json:"quality"`
+	ResponseFormat  string                  `json:"response_format"`
+	StorageOptions  json.RawMessage         `json:"storage_options"`
+	Stream          bool                    `json:"stream"`
+	PartialImages   *int                    `json:"partial_images"`
 }
 
 type videoGenerationImage struct {
@@ -750,7 +750,7 @@ func (h *Handler) handleVideoCreate(c *gin.Context, operation, label string) {
 			aspectRatio = "16:9"
 		}
 		if !validVideoAspectRatio(aspectRatio) {
-			writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "aspect_ratio 必须是 1:1、16:9、9:16、4:3、3:4、3:2 或 2:3")
+			writeOpenAIError(c, http.StatusBadRequest, "invalid_request", "aspect_ratio 必须是 1:1、16:9、9:16、4:3、3:4、3:2、2:3、21:9 或 5:2")
 			return
 		}
 		resolution = strings.ToLower(strings.TrimSpace(request.Resolution))
@@ -1026,7 +1026,7 @@ func hasJSONValue(value json.RawMessage) bool {
 
 func validVideoAspectRatio(value string) bool {
 	switch value {
-	case "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3":
+	case "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2":
 		return true
 	default:
 		return false

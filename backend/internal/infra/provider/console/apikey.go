@@ -40,6 +40,7 @@ var (
 	errConsoleAPIKeyUnavailable = errors.New("Console 首页未提供可用的 apiKeyId")
 	consoleAPIKeyIDPattern      = regexp.MustCompile(`"apiKeyId"\s*:\s*"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"`)
 	consoleDisabledPattern      = regexp.MustCompile(`"disabled"\s*:\s*true`)
+	consoleACLStringsPattern    = regexp.MustCompile(`"aclStrings"\s*:\s*\[([^\]]*)\]`)
 	consoleTeamPathPattern      = regexp.MustCompile(`/team/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
 	consoleTeamIDPattern        = regexp.MustCompile(`"teamId"\s*:\s*"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"`)
 )
@@ -256,10 +257,10 @@ func (a *Adapter) readConsoleHome(ctx context.Context, ssoToken string, lease *i
 	return consoleHome{}, fmt.Errorf("Console 首页跳转次数超过 %d", consoleHomeMaxRedirects)
 }
 
-// parseConsoleHome extracts the first enabled apiKeyId and the team id from
-// the Next.js SSR payload. The payload embeds JSON as escaped string literals
-// (\"apiKeyId\":\"…\", sometimes escaped twice); UUIDs never contain
-// backslashes, so dropping them yields plain JSON fragments to scan.
+// parseConsoleHome extracts the first enabled apiKeyId with full endpoint/model
+// ACLs and the team id from the Next.js SSR payload. The payload embeds JSON as
+// escaped string literals (\"apiKeyId\":\"…\", sometimes escaped twice); UUIDs
+// never contain backslashes, so dropping them yields plain JSON fragments to scan.
 func parseConsoleHome(data []byte) consoleHome {
 	text := string(bytes.ReplaceAll(data, []byte(`\`), nil))
 	result := consoleHome{}
@@ -272,10 +273,17 @@ func parseConsoleHome(data []byte) consoleHome {
 		if end-match[1] > consoleAPIKeyScanDistance {
 			end = match[1] + consoleAPIKeyScanDistance
 		}
-		// Console serializes disabled after apiKeyId in each key object, so the
-		// span up to the next key belongs to this key.
-		if consoleDisabledPattern.MatchString(text[match[1]:end]) {
+		// Console serializes disabled and aclStrings after apiKeyId in each key
+		// object, so the span up to the next key belongs to this key.
+		segment := text[match[1]:end]
+		if consoleDisabledPattern.MatchString(segment) {
 			continue
+		}
+		if aclMatch := consoleACLStringsPattern.FindStringSubmatch(segment); aclMatch != nil {
+			acls := aclMatch[1]
+			if !strings.Contains(acls, consoleAPIKeyACLEndpoint) || !strings.Contains(acls, consoleAPIKeyACLModel) {
+				continue
+			}
 		}
 		result.apiKeyID = strings.ToLower(text[match[2]:match[3]])
 		break
@@ -329,11 +337,14 @@ func consoleCreateAPIKeyBody(teamID string) []byte {
 	return append(envelope, payload...)
 }
 
-// isConsoleMissingAPIKeyBody reports the 429 Console returns when x-apikey is
-// absent or no longer belongs to the team. It is repairable, not a rate limit.
+// isConsoleMissingAPIKeyBody reports the 429/403 Console returns when x-apikey
+// is absent, no longer belongs to the team, or lacks endpoint ACLs (e.g. a
+// cached image/video-only key used for chat). It is repairable, not a rate limit.
 func isConsoleMissingAPIKeyBody(body []byte) bool {
 	text := strings.ToLower(string(body))
-	return strings.Contains(text, "provision an api key") || strings.Contains(text, "not the owner")
+	return strings.Contains(text, "provision an api key") ||
+		strings.Contains(text, "not the owner") ||
+		(strings.Contains(text, "access to the ") && strings.Contains(text, " endpoint is denied"))
 }
 
 func consoleOrigin(baseURL string) string {

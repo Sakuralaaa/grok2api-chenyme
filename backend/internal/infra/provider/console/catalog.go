@@ -17,6 +17,7 @@ type ModelSpec struct {
 	UpstreamModel           string
 	SupportsReasoning       bool
 	SupportsReasoningEffort bool
+	SupportsReasoningNone   bool
 	DefaultReasoningEffort  string
 	MaxOutputTokens         int
 	// NoSearchTools marks models whose upstream ignores the built-in
@@ -27,18 +28,20 @@ type ModelSpec struct {
 }
 
 // Synced with the Console home SSR model list (auth_mgmt.ListModelsForTeamResponse)
-// and live probes on 2026-10-29: 4.7/4.6/4.5 accept low/medium/high/xhigh with
-// upstream default high; 4.3 accepts none..xhigh with upstream default low. All
-// chat models accept web_search/x_search and max_output_tokens=1_000_000.
+// and live probes on 2026-11-27: 4.7/4.6/4.5/grok-build-latest accept
+// low/medium/high/xhigh with upstream default high (rejecting none); 4.3 and
+// 4.20-multi-agent-0309 accept none..xhigh (4.3 defaults to low). grok-build-0.1
+// was retired upstream (404) and replaced by grok-build-latest. All chat models
+// accept web_search/x_search and max_output_tokens=1_000_000.
 var catalog = []ModelSpec{
 	{PublicID: "grok-4.7", UpstreamModel: "grok-4.7", SupportsReasoning: true, SupportsReasoningEffort: true, DefaultReasoningEffort: "high", MaxOutputTokens: 1_000_000},
 	{PublicID: "grok-4.6", UpstreamModel: "grok-4.6", SupportsReasoning: true, SupportsReasoningEffort: true, DefaultReasoningEffort: "high", MaxOutputTokens: 1_000_000},
-	{PublicID: "grok-4.3", UpstreamModel: "grok-4.3", SupportsReasoning: true, SupportsReasoningEffort: true, DefaultReasoningEffort: "low", MaxOutputTokens: 1_000_000},
+	{PublicID: "grok-4.3", UpstreamModel: "grok-4.3", SupportsReasoning: true, SupportsReasoningEffort: true, SupportsReasoningNone: true, DefaultReasoningEffort: "low", MaxOutputTokens: 1_000_000},
 	{PublicID: "grok-4.20-0309-reasoning", UpstreamModel: "grok-4.20-0309-reasoning", SupportsReasoning: true, MaxOutputTokens: 1_000_000},
 	{PublicID: "grok-4.20-0309-non-reasoning", UpstreamModel: "grok-4.20-0309-non-reasoning", MaxOutputTokens: 1_000_000},
-	{PublicID: "grok-4.20-multi-agent-0309", UpstreamModel: "grok-4.20-multi-agent-0309", SupportsReasoning: true, SupportsReasoningEffort: true, MaxOutputTokens: 1_000_000},
+	{PublicID: "grok-4.20-multi-agent-0309", UpstreamModel: "grok-4.20-multi-agent-0309", SupportsReasoning: true, SupportsReasoningEffort: true, SupportsReasoningNone: true, MaxOutputTokens: 1_000_000},
 	{PublicID: "grok-4.5", UpstreamModel: "grok-4.5", SupportsReasoning: true, SupportsReasoningEffort: true, DefaultReasoningEffort: "high", MaxOutputTokens: 1_000_000},
-	{PublicID: "grok-build-0.1", UpstreamModel: "grok-build-0.1", MaxOutputTokens: 256_000},
+	{PublicID: "grok-build-latest", UpstreamModel: "grok-build-latest", SupportsReasoning: true, SupportsReasoningEffort: true, DefaultReasoningEffort: "high", MaxOutputTokens: 1_000_000},
 }
 
 var mediaCatalog = []struct {
@@ -77,7 +80,8 @@ var aliases = []provider.ModelAlias{
 	consoleAlias("grok-4.20-0309-non-reasoning-console", "grok-4.20-0309-non-reasoning", "grok-4.20-0309-non-reasoning", ""),
 	consoleAlias("grok-4.20-multi-agent-console", "grok-4.20-multi-agent-0309", "grok-4.20-multi-agent-0309", ""),
 	consoleAlias("grok-4.5-console", "grok-4.5", "grok-4.5", ""),
-	consoleAlias("grok-build-console", "grok-build-0.1", "grok-build-0.1", ""),
+	consoleAlias("grok-build-console", "grok-build-latest", "grok-build-latest", ""),
+	consoleAlias("grok-build-0.1", "grok-build-latest", "grok-build-latest", ""),
 	consoleAlias("grok-4.3-low", "grok-4.3", "grok-4.3", "low"),
 	consoleAlias("grok-4.3-medium", "grok-4.3", "grok-4.3", "medium"),
 	consoleAlias("grok-4.3-high", "grok-4.3", "grok-4.3", "high"),

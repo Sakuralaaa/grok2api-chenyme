@@ -90,6 +90,14 @@ func (a *Adapter) forwardConsoleImage(ctx context.Context, credential account.Cr
 			return result, nil
 		}
 		if result.StatusCode >= 400 && result.StatusCode < 500 && result.StatusCode != http.StatusRequestTimeout {
+			// 若当前模型/集群因工具门控丢弃 image_generation（返回 "no tools were specified"），
+			// 继续尝试下一个模型/集群计划，而不是直接把 400 返回给客户端。
+			if result.StatusCode == http.StatusBadRequest && result.Diagnostic != nil && isConsoleSearchToolsDroppedBody(result.Diagnostic.Body) {
+				lastErr = fmt.Errorf("Console 生图工具在 %s 被门控", plan.model)
+				closeProviderResponse(result)
+				a.logger().Warn("console_image_tool_fallback_gated", "account_id", credential.ID, "plan", index, "model", plan.model, "cluster", plan.cluster)
+				continue
+			}
 			// 402/429：账号额度真实耗尽或限流；其它 4xx：请求本身被拒（如内容审核），换模型也无用。
 			result.Header.Set("X-Grok2API-Console-Image-Path", "image_generation_tool")
 			return result, nil
@@ -251,7 +259,13 @@ func (a *Adapter) generateConsoleImageViaTool(ctx context.Context, credential ac
 	}
 	data, readErr := io.ReadAll(io.LimitReader(response.Body, consoleImageToolBodyLimit+1))
 	_ = response.Body.Close()
-	a.egress.FeedbackForScope(context.WithoutCancel(ctx), egressdomain.ScopeConsole, lease.NodeID, response.StatusCode, readErr)
+	dpopRequired := response.StatusCode == http.StatusForbidden && provider.IsDPoPProofRequiredBody(data)
+	if response.StatusCode == http.StatusForbidden && shouldInvalidateConsoleClearance(data) {
+		lease.InvalidateClearance()
+	}
+	if !dpopRequired {
+		a.egress.FeedbackForScope(context.WithoutCancel(ctx), egressdomain.ScopeConsole, lease.NodeID, response.StatusCode, readErr)
+	}
 	lease.Release()
 	if readErr != nil {
 		return nil, readErr
@@ -261,6 +275,16 @@ func (a *Adapter) generateConsoleImageViaTool(ctx context.Context, credential ac
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		result := jsonRawProviderResponse(response.StatusCode, data)
+		if retryAfter := strings.TrimSpace(response.Header.Get("Retry-After")); retryAfter != "" {
+			result.Header.Set("Retry-After", retryAfter)
+		} else if response.StatusCode == http.StatusTooManyRequests {
+			if retryAfterDuration := consoleRetryAfter(data); retryAfterDuration > 0 {
+				result.Header.Set("Retry-After", fmt.Sprint(int64(retryAfterDuration/time.Second)))
+			}
+		}
+		if response.StatusCode == http.StatusTooManyRequests {
+			result.RateLimit = parseConsoleRateLimitMetadata(data)
+		}
 		result.Diagnostic = &provider.DiagnosticResponse{StatusCode: response.StatusCode, Status: response.Status, Header: response.Header.Clone(), Body: data}
 		return result, nil
 	}
@@ -273,9 +297,10 @@ func (a *Adapter) generateConsoleImageViaTool(ctx context.Context, credential ac
 	}
 	items := make([]map[string]any, 0, len(images))
 	for _, encoded := range images {
+		rawEncoded, detectedMIME := parseConsoleToolBase64Image(encoded)
 		item := map[string]any{"revised_prompt": fallback.prompt}
 		if format == "url" {
-			raw, decodeErr := base64.StdEncoding.DecodeString(encoded)
+			raw, decodeErr := base64.StdEncoding.DecodeString(rawEncoded)
 			if decodeErr != nil {
 				return nil, provider.NewMediaPostProcessingError(provider.MediaPostProcessingDownload, fmt.Errorf("解码 Console 生图工具图片: %w", decodeErr))
 			}
@@ -289,8 +314,8 @@ func (a *Adapter) generateConsoleImageViaTool(ctx context.Context, credential ac
 			item["url"] = a.assets.PublicImageURL(asset.ID)
 			item["mime_type"] = asset.MIMEType
 		} else {
-			item["b64_json"] = encoded
-			item["mime_type"] = "image/jpeg"
+			item["b64_json"] = rawEncoded
+			item["mime_type"] = detectedMIME
 		}
 		items = append(items, item)
 	}
@@ -298,6 +323,36 @@ func (a *Adapter) generateConsoleImageViaTool(ctx context.Context, credential ac
 	result.QuotaUnits = max(1, len(items))
 	result.Header.Set("X-Grok2API-Console-Image-Path", "image_generation_tool")
 	return result, nil
+}
+
+func parseConsoleToolBase64Image(encoded string) (string, string) {
+	value := strings.TrimSpace(encoded)
+	mimeType := ""
+	if strings.HasPrefix(strings.ToLower(value), "data:") {
+		if comma := strings.IndexByte(value, ','); comma > 5 {
+			meta := value[5:comma]
+			if semi := strings.IndexByte(meta, ';'); semi > 0 {
+				meta = meta[:semi]
+			}
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(meta)), "image/") {
+				mimeType = strings.ToLower(strings.TrimSpace(meta))
+			}
+			value = strings.TrimSpace(value[comma+1:])
+		}
+	}
+	if mimeType == "" {
+		switch {
+		case strings.HasPrefix(value, "iVBORw0KGgo"):
+			mimeType = "image/png"
+		case strings.HasPrefix(value, "UklGR"):
+			mimeType = "image/webp"
+		case strings.HasPrefix(value, "R0lGOD"):
+			mimeType = "image/gif"
+		default:
+			mimeType = "image/jpeg"
+		}
+	}
+	return value, mimeType
 }
 
 func jsonRawProviderResponse(status int, data []byte) *provider.Response {

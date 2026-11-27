@@ -21,6 +21,30 @@ type imageInputError struct {
 	message string
 }
 
+type imageEditJSONImageField []imageEditJSONImage
+
+func (field *imageEditJSONImageField) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*field = nil
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var list []imageEditJSONImage
+		if err := json.Unmarshal(data, &list); err != nil {
+			return err
+		}
+		*field = list
+		return nil
+	}
+	var single imageEditJSONImage
+	if err := json.Unmarshal(data, &single); err != nil {
+		return err
+	}
+	*field = []imageEditJSONImage{single}
+	return nil
+}
+
 func (image *imageEditJSONImage) UnmarshalJSON(data []byte) error {
 	var url string
 	if json.Unmarshal(data, &url) == nil {
@@ -53,11 +77,10 @@ func (h *Handler) parseImageRequest(c *gin.Context) (imageEditJSONRequest, []str
 			}
 			return imageEditJSONRequest{}, nil, imageBadRequest("图片 JSON 请求无效")
 		}
-		images := append([]imageEditJSONImage(nil), request.Images...)
+		images := make([]imageEditJSONImage, 0, len(request.Image)+len(request.Images)+len(request.ReferenceImages))
+		images = append(images, request.Image...)
+		images = append(images, request.Images...)
 		images = append(images, request.ReferenceImages...)
-		if request.Image != nil {
-			images = append([]imageEditJSONImage{*request.Image}, images...)
-		}
 		if len(images) > 8 {
 			return imageEditJSONRequest{}, nil, imageBadRequest("image 或 images 数量必须在 1 到 8 之间")
 		}

@@ -96,6 +96,24 @@ func TestParseConsoleHomeSkipsDisabledKeysAndReadsTeam(t *testing.T) {
 	}
 }
 
+func TestParseConsoleHomeSkipsRestrictedACLKeys(t *testing.T) {
+	t.Parallel()
+	mediaOnlyKey := "00000000-0000-4000-8000-000000000002"
+	restricted := `{\"name\":\"Media Key\",\"teamId\":\"` + testTeamID + `\",\"apiKeyId\":\"` + mediaOnlyKey + `\",\"apiKey\":\"\",\"disabled\":false,\"aclStrings\":[\"api-key:endpoint:image\",\"api-key:endpoint:video\",\"api-key:model:*\"]}`
+	html := consoleHomeHTML(testTeamID, restricted, ",", consoleHomeKey(testTeamID, testNewKeyID, false))
+	home := parseConsoleHome([]byte(html))
+	if home.apiKeyID != testNewKeyID || home.teamID != testTeamID {
+		t.Fatalf("must skip media-only key and pick full-ACL key, got %#v", home)
+	}
+	onlyRestricted := parseConsoleHome([]byte(consoleHomeHTML(testTeamID, restricted)))
+	if onlyRestricted.apiKeyID != "" || onlyRestricted.teamID != testTeamID {
+		t.Fatalf("must not pick restricted key when no wildcard key exists, got %#v", onlyRestricted)
+	}
+	if !isConsoleMissingAPIKeyBody([]byte(`{"code":"permission-denied","error":"Access to the chat endpoint is denied. Please ensure you're using the correct credentials."}`)) {
+		t.Fatal("endpoint permission-denied must trigger API key repair")
+	}
+}
+
 func TestConsoleCreateAPIKeyBodyUsesConnectEnvelope(t *testing.T) {
 	t.Parallel()
 	body := consoleCreateAPIKeyBody(testTeamID)

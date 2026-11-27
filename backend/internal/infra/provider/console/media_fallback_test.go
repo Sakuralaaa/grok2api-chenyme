@@ -2,11 +2,15 @@ package console
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 )
@@ -56,5 +60,71 @@ func TestParseConsoleImageToolOutput(t *testing.T) {
 	}
 	if _, err := parseConsoleImageToolOutput([]byte(`{"output":[{"type":"message"}]}`)); err == nil {
 		t.Fatal("expected error when no image")
+	}
+}
+
+func TestParseConsoleToolBase64Image(t *testing.T) {
+	raw, mime := parseConsoleToolBase64Image("data:image/png;base64,iVBORw0KGgoAAA==")
+	if raw != "iVBORw0KGgoAAA==" || mime != "image/png" {
+		t.Fatalf("got raw=%q mime=%q", raw, mime)
+	}
+	raw, mime = parseConsoleToolBase64Image("UklGRh4AAABXRUJQ")
+	if raw != "UklGRh4AAABXRUJQ" || mime != "image/webp" {
+		t.Fatalf("got raw=%q mime=%q", raw, mime)
+	}
+	raw, mime = parseConsoleToolBase64Image("/9j/4AAQSkZJRg==")
+	if raw != "/9j/4AAQSkZJRg==" || mime != "image/jpeg" {
+		t.Fatalf("got raw=%q mime=%q", raw, mime)
+	}
+}
+
+func TestConsoleImageFallbackSkipsGatedToolPlanAndPreservesRetryAfter(t *testing.T) {
+	oldDelays := consoleImageRetryDelays
+	consoleImageRetryDelays = [...]time.Duration{0, 0, 0, 0}
+	t.Cleanup(func() { consoleImageRetryDelays = oldDelays })
+
+	var stdCalls, toolCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/dpop/token" {
+			serveTestDPoPToken(t, w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/images/generations" {
+			stdCalls.Add(1)
+			w.WriteHeader(http.StatusPaymentRequired)
+			_, _ = io.WriteString(w, `{"code":"personal-team-blocked:spending-limit","error":"out of credits"}`)
+			return
+		}
+		if r.URL.Path == "/v1/responses" {
+			n := toolCalls.Add(1)
+			if n == 1 {
+				// First plan returns gated-tool 400 -> must continue to plan 2
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"code":"invalid-argument","error":"A tool_choice was set on the request but no tools were specified."}`)
+				return
+			}
+			// Second plan returns 429 with Retry-After -> must preserve header
+			w.Header().Set("Retry-After", "42")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":"rate limited"}`)
+			return
+		}
+	}))
+	defer server.Close()
+
+	adapter, credential := newConsoleTestAdapter(t, server.URL)
+	resp, err := adapter.GenerateImage(context.Background(), provider.ImageGenerationRequest{
+		Credential: credential, Model: "grok-imagine-image-2.0", Prompt: "a cat", Count: 1, ResponseFormat: "b64_json",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if stdCalls.Load() != consoleImageSpendingLimitAttempts || toolCalls.Load() != 2 {
+		t.Fatalf("stdCalls=%d toolCalls=%d", stdCalls.Load(), toolCalls.Load())
+	}
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "42" {
+		t.Fatalf("status=%d retryAfter=%q", resp.StatusCode, resp.Header.Get("Retry-After"))
 	}
 }

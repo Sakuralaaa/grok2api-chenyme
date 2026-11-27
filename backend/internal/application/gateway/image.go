@@ -272,7 +272,7 @@ func (s *Service) executeImage(
 			lease.Release()
 			continue
 		}
-		if s.handleConsoleImageAccountFailure(ctx, requestID, credential, response) && attemptPolicy.hasNext(attempt) {
+		if s.handleConsoleImageAccountFailure(ctx, requestID, credential, lease.QuotaMode, response) && attemptPolicy.hasNext(attempt) {
 			_, _ = readRetryableBody(response.Body)
 			failedCredential := credential
 			lastCredentialFailure = &failedCredential

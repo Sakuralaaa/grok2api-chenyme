@@ -28,10 +28,10 @@ const (
 	consoleImageDownloadTimeout = 45 * time.Second
 	consoleMediaOutputAttempts  = 3
 	consoleVideoPollEvery       = 2 * time.Second
-	// Edit input ceilings, live 2026-10-29: grok-imagine-image and -2.0 answer
-	// "supports at most 5 input image(s)"; -quality answers "at most 3".
+	// Edit input ceilings, live 2026-11-27: all Console image models
+	// (grok-imagine-image, -2.0, -quality) answer "supports at most 5 input image(s)".
 	consoleMaxEditImages        = 5
-	consoleMaxQualityEditImages = 3
+	consoleMaxQualityEditImages = 5
 	// Upstream enforces the two video image inputs separately (measured against
 	// console.x.ai on both grok-imagine-video and grok-imagine-video-1.5):
 	//   image            = first frame, image-to-video, at most 1
