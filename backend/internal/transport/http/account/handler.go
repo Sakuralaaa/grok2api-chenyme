@@ -147,6 +147,7 @@ func (h *Handler) Register(router *gin.RouterGroup) {
 	router.POST("/accounts/console/import", h.importConsoleAuth)
 	router.POST("/accounts/web/convert-to-build", h.convertWebToBuild)
 	router.POST("/accounts/web/sync-to-console", h.syncWebToConsole)
+	router.POST("/accounts/console/sync-to-web", h.syncConsoleToWeb)
 	router.POST("/accounts/web/run-scripts", h.runWebAccountScripts)
 	router.POST("/accounts/web/refresh-quotas", h.refreshAllWebQuotas)
 	router.POST("/accounts/web/:id/accept-terms", h.acceptWebTerms)
@@ -952,6 +953,65 @@ func (h *Handler) streamWebToConsoleSync(c *gin.Context, all bool, ids []uint64,
 	result, syncResult, err := h.runWebToConsoleSync(c.Request.Context(), all, ids, strategy, stream.PhaseProgressObserver("importing", &total), stream.SyncProgressObserver())
 	if err != nil {
 		stream.WriteError("accountConsoleSyncFailed", "Grok Web 账号同步到 Console 失败")
+		return
+	}
+	_ = stream.Write("complete", accountImportResponse{Created: result.Created, Updated: result.Updated, Skipped: result.Skipped, Synced: syncResult.Succeeded, SyncFailed: syncResult.Failed})
+}
+
+func (h *Handler) syncConsoleToWeb(c *gin.Context) {
+	var request webConsoleSyncRequest
+	if c.ShouldBindJSON(&request) != nil {
+		response.Error(c, http.StatusBadRequest, "invalidRequest", "同步请求无效")
+		return
+	}
+	if request.All && len(request.IDs) > 0 {
+		response.Error(c, http.StatusBadRequest, "invalidRequest", "全部同步与指定账号不能同时提交")
+		return
+	}
+	if request.Strategy == "" {
+		request.Strategy = accountapp.WebConsoleSyncAll
+	}
+	if request.Strategy != accountapp.WebConsoleSyncAll && request.Strategy != accountapp.WebConsoleSyncMissing {
+		response.Error(c, http.StatusBadRequest, "invalidRequest", "同步策略无效")
+		return
+	}
+	var ids []uint64
+	if !request.All {
+		var err error
+		ids, err = parseIDs(request.IDs)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalidId", err.Error())
+			return
+		}
+		if !h.validateProviderIDs(c, ids, string(accountdomain.ProviderConsole)) {
+			return
+		}
+	}
+	h.streamConsoleToWebSync(c, request.All, ids, request.Strategy)
+}
+
+func (h *Handler) runConsoleToWebSync(ctx context.Context, all bool, ids []uint64, strategy accountapp.WebConsoleSyncStrategy, progress accountapp.BatchProgressObserver, syncProgress func(completed, total int)) (accountapp.ImportResult, accountsyncapp.Result, error) {
+	pipeline := h.startSyncPipeline(ctx, syncProgress)
+	var (
+		result accountapp.ImportResult
+		err    error
+	)
+	if all {
+		result, err = h.service.SyncAllConsoleAccountsToWebWithStrategy(pipeline.ctx, strategy, pipeline.Observe, progress)
+	} else {
+		result, err = h.service.SyncConsoleAccountsToWebWithStrategy(pipeline.ctx, ids, strategy, pipeline.Observe, progress)
+	}
+	syncResult := pipeline.Finish(err != nil)
+	return result, syncResult, err
+}
+
+func (h *Handler) streamConsoleToWebSync(c *gin.Context, all bool, ids []uint64, strategy accountapp.WebConsoleSyncStrategy) {
+	stream := newAccountEventStream(c)
+	defer stream.Close()
+	var total atomic.Int64
+	result, syncResult, err := h.runConsoleToWebSync(c.Request.Context(), all, ids, strategy, stream.PhaseProgressObserver("importing", &total), stream.SyncProgressObserver())
+	if err != nil {
+		stream.WriteError("accountWebSyncFailed", "Grok Console 账号同步到 Web 失败")
 		return
 	}
 	_ = stream.Write("complete", accountImportResponse{Created: result.Created, Updated: result.Updated, Skipped: result.Skipped, Synced: syncResult.Succeeded, SyncFailed: syncResult.Failed})

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,6 +61,7 @@ const (
 	accountStatusSortExpression               = `CASE WHEN provider_accounts.enabled = FALSE THEN 4 WHEN provider_accounts.auth_status = 'reauthRequired' THEN 5 WHEN EXISTS (SELECT 1 FROM account_quota_recovery recovery WHERE recovery.account_id = provider_accounts.id AND recovery.status = 'probing') THEN 3 WHEN EXISTS (SELECT 1 FROM account_quota_recovery recovery WHERE recovery.account_id = provider_accounts.id AND recovery.status = 'exhausted') OR ` + providerQuotaExhaustedPredicate + ` THEN 2 WHEN provider_accounts.cooldown_until > CURRENT_TIMESTAMP THEN 1 ELSE 0 END`
 	accountUnclassifiedRefreshReauthPredicate = `NOT EXISTS (SELECT 1 FROM account_credentials credential WHERE credential.account_id = provider_accounts.id AND credential.refresh_permanent = FALSE AND credential.refresh_unclassified_auth_failures > 0)`
 	missingConsoleAccountPredicate            = `NOT EXISTS (SELECT 1 FROM provider_accounts AS console_account WHERE console_account.provider = ? AND console_account.source_key = ('console-' || provider_accounts.source_key))`
+	missingWebAccountPredicate                = `NOT EXISTS (SELECT 1 FROM provider_accounts AS web_account WHERE web_account.provider = ? AND ('console-' || web_account.source_key) = provider_accounts.source_key) AND NOT EXISTS (SELECT 1 FROM web_console_account_links link WHERE link.console_account_id = provider_accounts.id)`
 )
 
 func (r *AccountRepository) List(ctx context.Context, input repository.AccountListQuery) ([]account.Credential, int64, error) {
@@ -514,7 +516,7 @@ func (r *AccountRepository) ListRoutingCandidates(ctx context.Context, provider 
 	}
 	result := make([]account.RoutingCandidate, 0, len(values))
 	staticProviderModel := (provider == account.ProviderConsole && strings.TrimSpace(quotaMode) != "") ||
-		(provider == account.ProviderWeb && account.IsWebImagineQuotaMode(quotaMode))
+		(provider == account.ProviderWeb && (account.IsWebImagineQuotaMode(quotaMode) || (strings.TrimSpace(quotaMode) != "" && slices.Contains(webBasicStaticModels, upstreamModel))))
 	for _, value := range values {
 		capabilityKnown, supportsModel := known[value.ID], supported[value.ID]
 		if staticProviderModel {
@@ -1053,6 +1055,65 @@ func (r *AccountRepository) ListMissingConsoleSyncBatch(ctx context.Context, aft
 		}
 		var all int64
 		if err := r.db.db.WithContext(ctx).Model(&accountModel{}).Where("provider = ?", account.ProviderWeb).Count(&all).Error; err != nil {
+			return nil, 0, 0, err
+		}
+		skipped = max(0, all-total)
+	}
+	var rows []accountModel
+	if err := query().Preload("Credential").Preload("WebProfile").
+		Where("id > ?", afterID).Order("id ASC").Limit(limit).Find(&rows).Error; err != nil {
+		return nil, 0, 0, err
+	}
+	values := make([]account.Credential, 0, len(rows))
+	for _, row := range rows {
+		values = append(values, toAccountDomain(row))
+	}
+	return values, total, skipped, nil
+}
+
+func (r *AccountRepository) ListMissingWebSyncAccounts(ctx context.Context, ids []uint64) ([]account.Credential, error) {
+	if len(ids) == 0 {
+		return []account.Credential{}, nil
+	}
+	var existing int64
+	if err := r.db.db.WithContext(ctx).Model(&accountModel{}).
+		Where("id IN ? AND provider = ?", ids, account.ProviderConsole).Count(&existing).Error; err != nil {
+		return nil, err
+	}
+	if existing != int64(len(ids)) {
+		return nil, repository.ErrNotFound
+	}
+	var rows []accountModel
+	if err := r.db.db.WithContext(ctx).
+		Preload("Credential").Preload("WebProfile").
+		Where("id IN ? AND provider = ?", ids, account.ProviderConsole).
+		Where(missingWebAccountPredicate, account.ProviderWeb).
+		Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	values := make([]account.Credential, 0, len(rows))
+	for _, row := range rows {
+		values = append(values, toAccountDomain(row))
+	}
+	return values, nil
+}
+
+func (r *AccountRepository) ListMissingWebSyncBatch(ctx context.Context, afterID uint64, limit int) ([]account.Credential, int64, int64, error) {
+	if limit < 1 {
+		return []account.Credential{}, 0, 0, nil
+	}
+	query := func() *gorm.DB {
+		return r.db.db.WithContext(ctx).Model(&accountModel{}).
+			Where("provider = ?", account.ProviderConsole).
+			Where(missingWebAccountPredicate, account.ProviderWeb)
+	}
+	var total, skipped int64
+	if afterID == 0 {
+		if err := query().Count(&total).Error; err != nil {
+			return nil, 0, 0, err
+		}
+		var all int64
+		if err := r.db.db.WithContext(ctx).Model(&accountModel{}).Where("provider = ?", account.ProviderConsole).Count(&all).Error; err != nil {
 			return nil, 0, 0, err
 		}
 		skipped = max(0, all-total)

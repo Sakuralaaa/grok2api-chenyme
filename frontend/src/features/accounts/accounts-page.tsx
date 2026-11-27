@@ -69,6 +69,7 @@ import {
   runWebAccountScripts,
   setWebAccountBirthDate,
   startDeviceAuthorization,
+  syncConsoleAccountsToWeb,
   syncWebAccountsToConsole,
   updateAccount,
   updateAccountsEnabled,
@@ -126,6 +127,7 @@ export function AccountsPage() {
   const renewalAbortRef = useRef<AbortController | null>(null);
   const conversionAbortRef = useRef<AbortController | null>(null);
   const webConsoleSyncAbortRef = useRef<AbortController | null>(null);
+  const consoleWebSyncAbortRef = useRef<AbortController | null>(null);
   const webAccountScriptsAbortRef = useRef<AbortController | null>(null);
   const importAbortRef = useRef<AbortController | null>(null);
   const importToastRef = useRef<string | number | null>(null);
@@ -181,6 +183,9 @@ export function AccountsPage() {
   const [webConversionStrategy, setWebConversionStrategy] = useState<BuildConversionStrategy>("missing");
   const [conversionProgress, setConversionProgress] = useState<AccountTaskProgressDTO | null>(null);
   const [webConsoleSyncProgress, setWebConsoleSyncProgress] = useState<AccountTaskProgressDTO | null>(null);
+  const [consoleWebSyncTargets, setConsoleWebSyncTargets] = useState<string[] | "all" | null>(null);
+  const [consoleWebSyncStrategy, setConsoleWebSyncStrategy] = useState<BuildConversionStrategy>("missing");
+  const [consoleWebSyncProgress, setConsoleWebSyncProgress] = useState<AccountTaskProgressDTO | null>(null);
   const [webAccountScriptsTargets, setWebAccountScriptsTargets] = useState<string[] | "all" | null>(null);
   const [webAccountScriptsProgress, setWebAccountScriptsProgress] = useState<AccountTaskProgressDTO | null>(null);
   const [renewAllOpen, setRenewAllOpen] = useState(false);
@@ -206,6 +211,7 @@ export function AccountsPage() {
     renewalAbortRef.current?.abort();
     conversionAbortRef.current?.abort();
     webConsoleSyncAbortRef.current?.abort();
+    consoleWebSyncAbortRef.current?.abort();
     webAccountScriptsAbortRef.current?.abort();
     importAbortRef.current?.abort();
     if (importToastRef.current !== null) toast.dismiss(importToastRef.current);
@@ -645,6 +651,27 @@ export function AccountsPage() {
     onSettled: () => {
       webConsoleSyncAbortRef.current = null;
       setWebConsoleSyncProgress(null);
+      invalidateAccountData();
+      void queryClient.invalidateQueries({ queryKey: ["models"] });
+    },
+  });
+
+  const consoleWebSyncMutation = useMutation({
+    mutationFn: (input: WebConsoleSyncInput) => {
+      const controller = new AbortController();
+      consoleWebSyncAbortRef.current = controller;
+      setConsoleWebSyncProgress(null);
+      return syncConsoleAccountsToWeb(input, setConsoleWebSyncProgress, controller.signal);
+    },
+    onSuccess: (result) => {
+      setConsoleWebSyncTargets(null);
+      clearSelection();
+      toast.success(t("consoleWebSync.completed", result));
+    },
+    onError: (error) => { if (!isAbortError(error)) showError(error); },
+    onSettled: () => {
+      consoleWebSyncAbortRef.current = null;
+      setConsoleWebSyncProgress(null);
       invalidateAccountData();
       void queryClient.invalidateQueries({ queryKey: ["models"] });
     },
@@ -1097,6 +1124,24 @@ export function AccountsPage() {
     webConsoleSyncMutation.mutate(input);
   }
 
+  function openConsoleWebSync(targets: string[] | "all"): void {
+    setConsoleWebSyncStrategy("missing");
+    setConsoleWebSyncTargets(targets);
+  }
+
+  function closeConsoleWebSync(): void {
+    consoleWebSyncAbortRef.current?.abort();
+    setConsoleWebSyncTargets(null);
+  }
+
+  function runConsoleWebSync(): void {
+    if (consoleWebSyncTargets === null) return;
+    const input: WebConsoleSyncInput = consoleWebSyncTargets === "all"
+      ? { all: true, strategy: consoleWebSyncStrategy }
+      : { ids: consoleWebSyncTargets, strategy: consoleWebSyncStrategy };
+    consoleWebSyncMutation.mutate(input);
+  }
+
   function runSelectedWebAccountScripts(actions: WebAccountScriptActions): void {
     if (webAccountScriptsTargets === "all") {
       webAccountScriptsMutation.mutate({ all: true, pool: provider === "grok_console" ? "grok_console" : "grok_web", actions });
@@ -1293,7 +1338,8 @@ export function AccountsPage() {
     || unbindEgressMutation.isPending
     || cleanupMutation.isPending
     || webConfirmationMutation.isPending
-    || webAccountScriptsMutation.isPending;
+    || webAccountScriptsMutation.isPending
+    || consoleWebSyncMutation.isPending;
 
   const detectInvalidItems = detectItems.filter((item) => item.outcome === "invalid");
   const detectVisibleItems = detectMode === "selected" ? detectItems : detectInvalidItems;
@@ -1461,6 +1507,7 @@ export function AccountsPage() {
                   setEgressConfigurationOpen(true);
                 }}>{t("accounts.egressConfiguration")}</Button>
                 {provider === "grok_web" ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => openWebConversion([...selected])}>{t("accountConversion.action")}</Button> : null}
+                {provider === "grok_console" ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => openConsoleWebSync([...selected])}>{t("consoleWebSync.action")}</Button> : null}
                 {provider === "grok_web" || provider === "grok_console" ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => setWebAccountScriptsTargets([...selected])}>{t("webAccountScripts.action")}</Button> : null}
                 {provider === "grok_build" ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => openDetectDialog("selected")}>{t("accountCredential.detectAction")}</Button> : null}
                 <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => {
@@ -1478,6 +1525,7 @@ export function AccountsPage() {
               <div className="flex flex-wrap items-center justify-end gap-1.5">
                 <RegistrarAction />
                 {provider === "grok_web" && hasProviderAccounts ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => openWebConversion("all")}>{t("accountConversion.action")}</Button> : null}
+                {provider === "grok_console" && hasProviderAccounts ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => openConsoleWebSync("all")}>{t("consoleWebSync.action")}</Button> : null}
                 {(provider === "grok_web" || provider === "grok_console") && hasProviderAccounts ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => setWebAccountScriptsTargets("all")}>{t("webAccountScripts.action")}</Button> : null}
                 {hasProviderAccounts && provider === "grok_build" ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => openDetectDialog("all")}>{t("accountCredential.detectAction")}</Button> : null}
                 {hasProviderAccounts ? <Button variant="secondary" size="sm" disabled={bulkTaskPending} onClick={() => { setAllQuotaTask("sync"); setSyncAllOpen(true); }}>{t("accountCredential.quotaSyncAction")}</Button> : null}
@@ -1545,6 +1593,7 @@ export function AccountsPage() {
                         <DropdownMenuContent align="end">
                           <DropdownMenuItem onClick={() => beginEdit(account)}><Pencil />{t("common.edit")}</DropdownMenuItem>
                           {provider === "grok_web" ? <DropdownMenuItem onClick={() => openWebConversion([account.id])}><ArrowRight />{t("accountConversion.action")}</DropdownMenuItem> : null}
+                          {provider === "grok_console" ? <DropdownMenuItem onClick={() => openConsoleWebSync([account.id])}><ArrowRight />{t("consoleWebSync.action")}</DropdownMenuItem> : null}
                           {provider === "grok_web" || provider === "grok_console" ? (
                             <WebAccountSettingsMenu
                               account={account}
@@ -1738,6 +1787,31 @@ export function AccountsPage() {
             <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
             <AlertDialogAction disabled={webConversionPending || webConversionTargets === null || (Array.isArray(webConversionTargets) && webConversionTargets.length === 0)} onClick={(event) => { event.preventDefault(); runWebConversion(); }}>
               {webConversionPending ? <><Spinner />{webConversionTarget === "build" && conversionProgress ? <span className="whitespace-nowrap tabular-nums">{t(conversionProgress.phase === "syncing" ? "accounts.syncingProgress" : "accounts.convertingProgress", conversionProgress)}</span> : webConversionTarget === "console" && webConsoleSyncProgress ? <span className="whitespace-nowrap tabular-nums">{t(webConsoleSyncProgress.phase === "syncing" ? "common.syncingProgress" : "common.importingProgress", webConsoleSyncProgress)}</span> : t("common.loading")}</> : t("accountConversion.start")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={consoleWebSyncTargets !== null} onOpenChange={(open) => { if (!open) closeConsoleWebSync(); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t(consoleWebSyncTargets === "all" ? "consoleWebSync.allTitle" : "consoleWebSync.selectedTitle")}</AlertDialogTitle>
+            <AlertDialogDescription>{t(consoleWebSyncTargets === "all" ? "consoleWebSync.allDescription" : "consoleWebSync.selectedDescription", { count: Array.isArray(consoleWebSyncTargets) ? consoleWebSyncTargets.length : 0 })}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-2">
+            <p id="console-web-sync-strategy" className="text-xs font-medium">{t("accountConversion.strategy")}</p>
+            <Tabs value={consoleWebSyncStrategy} onValueChange={(value) => setConsoleWebSyncStrategy(value as BuildConversionStrategy)}>
+              <TabsList aria-labelledby="console-web-sync-strategy" className="grid h-10 w-full grid-cols-2 p-1">
+                <TabsTrigger value="missing" className="h-8 font-normal" disabled={consoleWebSyncMutation.isPending}>{t("accountConversion.missing")}</TabsTrigger>
+                <TabsTrigger value="all" className="h-8 font-normal" disabled={consoleWebSyncMutation.isPending}>{t("accountConversion.all")}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+            <p className="min-h-8 text-xs text-muted-foreground">{t(consoleWebSyncStrategy === "missing" ? "consoleWebSync.missingStrategyDescription" : "consoleWebSync.allStrategyDescription")}</p>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction disabled={consoleWebSyncMutation.isPending || consoleWebSyncTargets === null || (Array.isArray(consoleWebSyncTargets) && consoleWebSyncTargets.length === 0)} onClick={(event) => { event.preventDefault(); runConsoleWebSync(); }}>
+              {consoleWebSyncMutation.isPending ? <><Spinner />{consoleWebSyncProgress ? <span className="whitespace-nowrap tabular-nums">{t(consoleWebSyncProgress.phase === "syncing" ? "common.syncingProgress" : "common.importingProgress", consoleWebSyncProgress)}</span> : t("common.loading")}</> : t("accountConversion.start")}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
