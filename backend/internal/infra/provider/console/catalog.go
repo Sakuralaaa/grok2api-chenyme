@@ -61,6 +61,10 @@ var mediaCatalog = []struct {
 	// Low-cost 1.5 tier: text/image-to-video only (no reference_images / reference_audios).
 	{PublicID: "grok-imagine-video-1.5-lite", UpstreamModel: "grok-imagine-video-1.5-lite", Capabilities: []modeldomain.Capability{modeldomain.CapabilityVideo}},
 	{PublicID: "grok-voice-latest", UpstreamModel: "grok-voice-latest", Capabilities: []modeldomain.Capability{modeldomain.CapabilityRealtime, modeldomain.CapabilityTTS}},
+	{PublicID: "grok-voice-3.0", UpstreamModel: "grok-voice-3.0", Capabilities: []modeldomain.Capability{modeldomain.CapabilityRealtime, modeldomain.CapabilityTTS}},
+	{PublicID: "grok-voice-2.0", UpstreamModel: "grok-voice-2.0", Capabilities: []modeldomain.Capability{modeldomain.CapabilityRealtime, modeldomain.CapabilityTTS}},
+	{PublicID: "grok-tts", UpstreamModel: "grok-tts", Capabilities: []modeldomain.Capability{modeldomain.CapabilityTTS}},
+	{PublicID: "grok-voice-transcribe-2.0", UpstreamModel: "grok-voice-transcribe-2.0", Capabilities: []modeldomain.Capability{modeldomain.CapabilitySTT}},
 	{PublicID: "grok-voice-think-fast-2.0", UpstreamModel: "grok-voice-think-fast-2.0", Capabilities: []modeldomain.Capability{modeldomain.CapabilityRealtime, modeldomain.CapabilityTTS}},
 	{PublicID: "grok-voice-think-fast-1.0", UpstreamModel: "grok-voice-think-fast-1.0", Capabilities: []modeldomain.Capability{modeldomain.CapabilityRealtime, modeldomain.CapabilityTTS}},
 	{PublicID: "grok-stt", UpstreamModel: "grok-stt", Capabilities: []modeldomain.Capability{modeldomain.CapabilitySTT}},

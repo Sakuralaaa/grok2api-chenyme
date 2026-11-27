@@ -63,10 +63,9 @@ const modelConsoleStaticSupportAvailabilityExpression = `(route.provider = 'grok
 // TestWebBasicStaticModelsMatchCatalog.
 var webBasicStaticModels = []string{
 	"grok-chat-fast", "grok-chat-auto", "grok-chat-build", "grok-imagine-image",
-	"grok-imagine-image-quality", "grok-imagine-image-2.0", "imagine-image-edit", "grok-imagine-video",
 }
 
-const webBasicStaticModelsSQL = `'grok-chat-fast', 'grok-chat-auto', 'grok-chat-build', 'grok-imagine-image', 'grok-imagine-image-quality', 'grok-imagine-image-2.0', 'imagine-image-edit', 'grok-imagine-video'`
+const webBasicStaticModelsSQL = `'grok-chat-fast', 'grok-chat-auto', 'grok-chat-build', 'grok-imagine-image'`
 
 const modelWebBasicMediaStaticSupportExpression = `(model_routes.provider = 'grok_web'
 	AND model_routes.upstream_model IN (` + webBasicStaticModelsSQL + `)
@@ -832,9 +831,11 @@ func discoveredRouteDefaults(provider account.Provider, upstreamModel string) (s
 			return upstreamModel, model.CapabilityImage
 		case "grok-imagine-video", "grok-imagine-video-1.5", "grok-imagine-video-1.5-lite":
 			return upstreamModel, model.CapabilityVideo
-		case "grok-voice-latest", "grok-voice-think-fast-2.0", "grok-voice-think-fast-1.0":
+		case "grok-voice-latest", "grok-voice-3.0", "grok-voice-2.0", "grok-voice-think-fast-2.0", "grok-voice-think-fast-1.0":
 			return upstreamModel, model.CapabilityRealtime
-		case "grok-stt":
+		case "grok-tts":
+			return upstreamModel, model.CapabilityTTS
+		case "grok-stt", "grok-voice-transcribe-2.0":
 			return upstreamModel, model.CapabilitySTT
 		default:
 			return upstreamModel, model.CapabilityResponses

@@ -63,6 +63,12 @@ func TestCatalogContainsAllConsoleModelsAndAliases(t *testing.T) {
 		{publicID: "Console/grok-imagine-video-1.5-lite", capability: modeldomain.CapabilityVideo}:      "grok-imagine-video-1.5-lite",
 		{publicID: "Console/grok-voice-latest", capability: modeldomain.CapabilityRealtime}:             "grok-voice-latest",
 		{publicID: "Console/grok-voice-latest", capability: modeldomain.CapabilityTTS}:                  "grok-voice-latest",
+		{publicID: "Console/grok-voice-3.0", capability: modeldomain.CapabilityRealtime}:                "grok-voice-3.0",
+		{publicID: "Console/grok-voice-3.0", capability: modeldomain.CapabilityTTS}:                     "grok-voice-3.0",
+		{publicID: "Console/grok-voice-2.0", capability: modeldomain.CapabilityRealtime}:                "grok-voice-2.0",
+		{publicID: "Console/grok-voice-2.0", capability: modeldomain.CapabilityTTS}:                     "grok-voice-2.0",
+		{publicID: "Console/grok-tts", capability: modeldomain.CapabilityTTS}:                           "grok-tts",
+		{publicID: "Console/grok-voice-transcribe-2.0", capability: modeldomain.CapabilitySTT}:          "grok-voice-transcribe-2.0",
 		{publicID: "Console/grok-voice-think-fast-2.0", capability: modeldomain.CapabilityRealtime}:     "grok-voice-think-fast-2.0",
 		{publicID: "Console/grok-voice-think-fast-2.0", capability: modeldomain.CapabilityTTS}:          "grok-voice-think-fast-2.0",
 		{publicID: "Console/grok-voice-think-fast-1.0", capability: modeldomain.CapabilityRealtime}:     "grok-voice-think-fast-1.0",
@@ -109,7 +115,8 @@ func TestCatalogContainsAllConsoleModelsAndAliases(t *testing.T) {
 	for model, want := range map[string]string{
 		"grok-4.5": QuotaMode, "grok-imagine-image-quality": QuotaModeImage, "grok-imagine-image-2.0": QuotaModeImage,
 		"grok-imagine-image": QuotaModeImage, "grok-imagine-video": QuotaModeVideo, "grok-imagine-video-1.5": QuotaModeVideo,
-		"grok-voice-latest": QuotaMode, "grok-voice-think-fast-2.0": QuotaMode, "grok-voice-think-fast-1.0": QuotaMode, "grok-stt": QuotaMode,
+		"grok-voice-latest": QuotaMode, "grok-voice-3.0": QuotaMode, "grok-voice-2.0": QuotaMode, "grok-tts": QuotaMode, "grok-voice-transcribe-2.0": QuotaMode,
+		"grok-voice-think-fast-2.0": QuotaMode, "grok-voice-think-fast-1.0": QuotaMode, "grok-stt": QuotaMode,
 	} {
 		if got := adapter.QuotaMode(model); got != want {
 			t.Fatalf("QuotaMode(%q) = %q, want %q", model, got, want)

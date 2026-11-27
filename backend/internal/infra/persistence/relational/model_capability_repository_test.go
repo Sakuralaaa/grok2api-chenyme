@@ -836,12 +836,24 @@ func TestWebBasicMediaCatalogRemainsAvailableAcrossStaleSnapshots(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Record a successful historical sync that predates Basic image-edit and
-	// video support.
+	// Record a successful historical sync that predates Basic auto/build/lite
+	// image support. Paid-only Pro/Edit/Video routes must stay excluded on Basic.
 	if err := models.ReplaceAccountCapabilities(ctx, basic.ID, []string{"grok-chat-fast"}, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	if err := models.UpsertRoutes(ctx, []model.Route{
+		{
+			PublicID: "grok-chat-auto", Provider: account.ProviderWeb, UpstreamModel: "grok-chat-auto",
+			Capability: model.CapabilityChat, Origin: model.OriginCatalog, Enabled: true,
+		},
+		{
+			PublicID: "grok-chat-build", Provider: account.ProviderWeb, UpstreamModel: "grok-chat-build",
+			Capability: model.CapabilityChat, Origin: model.OriginCatalog, Enabled: true,
+		},
+		{
+			PublicID: "grok-imagine-image-lite", Provider: account.ProviderWeb, UpstreamModel: "grok-imagine-image",
+			Capability: model.CapabilityImage, Origin: model.OriginCatalog, Enabled: true,
+		},
 		{
 			PublicID: "grok-imagine-image", Provider: account.ProviderWeb, UpstreamModel: "grok-imagine-image-quality",
 			Capability: model.CapabilityImage, Origin: model.OriginCatalog, Enabled: true,
@@ -865,26 +877,30 @@ func TestWebBasicMediaCatalogRemainsAvailableAcrossStaleSnapshots(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	mediaRoutes := make(map[string]model.Route)
+	webRoutes := make(map[string]model.Route)
 	for index := range routes {
 		if routes[index].Provider == account.ProviderWeb {
-			mediaRoutes[routes[index].UpstreamModel] = routes[index]
+			webRoutes[routes[index].UpstreamModel] = routes[index]
 		}
 	}
-	for _, upstreamModel := range []string{"grok-imagine-image-quality", "grok-imagine-image-2.0", "imagine-image-edit", "grok-imagine-video"} {
-		value, ok := mediaRoutes[upstreamModel]
+	for _, upstreamModel := range []string{"grok-chat-auto", "grok-chat-build", "grok-imagine-image"} {
+		value, ok := webRoutes[upstreamModel]
 		if !ok || value.SupportedAccounts != 1 || value.TotalAccounts != 1 {
-			t.Fatalf("Web Basic media route %s = %#v; routes=%#v", upstreamModel, value, routes)
+			t.Fatalf("Web Basic route %s = %#v; routes=%#v", upstreamModel, value, routes)
+		}
+	}
+	for _, paidOnly := range []string{"grok-imagine-image-quality", "grok-imagine-image-2.0", "imagine-image-edit", "grok-imagine-video"} {
+		if value, ok := webRoutes[paidOnly]; ok && value.SupportedAccounts > 0 {
+			t.Fatalf("Web paid-only route %s must not be advertised for Basic account: %#v", paidOnly, value)
 		}
 	}
 	quotaModes := map[string]string{
-		"grok-imagine-image-quality": account.QuotaModeWebImagePro,
-		"grok-imagine-image-2.0":     account.QuotaModeWebImagePro,
-		"imagine-image-edit":         account.QuotaModeWebImageEdit,
-		"grok-imagine-video":         account.QuotaModeWebVideo720p,
+		"grok-chat-auto":     "auto",
+		"grok-chat-build":    "build",
+		"grok-imagine-image": "fast",
 	}
 	for upstreamModel, quotaMode := range quotaModes {
-		route := mediaRoutes[upstreamModel]
+		route := webRoutes[upstreamModel]
 		candidates, candidateErr := accounts.ListRoutingCandidates(ctx, account.ProviderWeb, route.ID, upstreamModel, quotaMode)
 		if candidateErr != nil || len(candidates) != 1 || !candidates[0].ModelCapabilityKnown || !candidates[0].SupportsModel {
 			t.Fatalf("Web Basic routing candidate %s = %#v, err=%v", upstreamModel, candidates, candidateErr)
