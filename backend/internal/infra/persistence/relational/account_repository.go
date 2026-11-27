@@ -2358,6 +2358,21 @@ func (r *AccountRepository) UpsertModelQuotaBlock(ctx context.Context, value acc
 	return err
 }
 
+func (r *AccountRepository) DeleteModelQuotaBlocksByReason(ctx context.Context, accountID uint64, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if accountID == 0 || reason == "" {
+		return nil
+	}
+	result := r.db.db.WithContext(ctx).Where("account_id = ? AND reason = ?", accountID, reason).Delete(&accountModelQuotaBlockModel{})
+	if result.Error != nil {
+		return mapError(result.Error)
+	}
+	if result.RowsAffected > 0 {
+		r.notifyInvalidation(ctx, repository.InvalidationEvent{Kind: repository.InvalidationAccountModelQuotaChanged, AccountID: accountID})
+	}
+	return nil
+}
+
 func egressLeaseBlockFromModel(row accountEgressLeaseBlockModel) account.EgressLeaseBlock {
 	return account.EgressLeaseBlock{
 		AccountID: row.AccountID, NodeID: row.NodeID, Reason: row.Reason, Version: row.Version,

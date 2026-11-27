@@ -189,10 +189,11 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 		return nil, err
 	}
 	searchRequested := consoleBodyHasSearchTools(body)
-	if searchRequested && !a.consoleSearchCapable(requestCtx, request.Credential, token, lease, spec.UpstreamModel) {
+	probeRisk := searchRequested || strings.EqualFold(spec.UpstreamModel, consoleRiskProbeModel)
+	if probeRisk && !a.consoleSearchCapable(requestCtx, request.Credential, token, lease, spec.UpstreamModel) {
 		lease.Release()
 		cancel()
-		return consoleSearchUnavailableResponse(request.Credential, request.Model), nil
+		return consoleSearchUnavailableResponse(request.Credential, spec.UpstreamModel), nil
 	}
 	response, err := a.doDPoPRequest(requestCtx, request.Credential, token, lease, http.MethodPost, consoleEndpoint(cfg.BaseURL), body, "*/*")
 	if err != nil {
@@ -201,7 +202,7 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 		cancel()
 		return nil, err
 	}
-	if searchRequested && response.StatusCode == http.StatusBadRequest {
+	if probeRisk && response.StatusCode == http.StatusBadRequest {
 		data, truncated, readErr := provider.ReadDiagnosticBody(response.Body)
 		_ = response.Body.Close()
 		if readErr != nil {
@@ -215,7 +216,7 @@ func (a *Adapter) ForwardResponse(ctx context.Context, request provider.Response
 			a.egress.FeedbackForScope(context.WithoutCancel(ctx), egressdomain.ScopeConsole, lease.NodeID, response.StatusCode, nil)
 			lease.Release()
 			cancel()
-			return consoleSearchUnavailableResponse(request.Credential, request.Model), nil
+			return consoleSearchUnavailableResponse(request.Credential, spec.UpstreamModel), nil
 		}
 		restoreResponseBody(response, data, truncated)
 	}

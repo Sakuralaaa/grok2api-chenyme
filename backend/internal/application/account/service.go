@@ -3063,6 +3063,9 @@ func (s *Service) RefreshQuota(ctx context.Context, id uint64) ([]accountdomain.
 		if identityErr := s.syncAccountIdentityBestEffort(ctx, id); errors.Is(identityErr, provider.ErrUnauthorized) {
 			return refreshed.Windows, identityErr
 		}
+		// 身份与跨渠道关联就绪后，执行零消耗 Console grok-4.7 探针：
+		// 若命中 400 风控路由，立即落库屏蔽 Console grok-4.7 以及关联 Web 的生图与 chat-build。
+		s.ProbeConsoleRiskRoutedBestEffort(ctx, id)
 	}
 	return refreshed.Windows, nil
 }

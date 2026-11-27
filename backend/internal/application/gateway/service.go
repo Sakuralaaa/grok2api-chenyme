@@ -359,16 +359,31 @@ func (s *Service) activeTeamModelRateLimit(credential accountdomain.Credential, 
 		delete(s.rateLimitTeams, credential.ID)
 		observedFingerprint = ""
 	}
-	teamFingerprints := [2]string{observedFingerprint, credentialFingerprint}
-	fingerprintCount := 1
-	if credentialFingerprint != observedFingerprint {
-		fingerprintCount = 2
+	searchToolsFingerprint := ""
+	if credential.Provider == accountdomain.ProviderConsole {
+		searchToolsFingerprint = rateLimitTeamFingerprint("console-search-tools:" + strconv.FormatUint(credential.ID, 10))
 	}
-	for index := 0; index < fingerprintCount; index++ {
-		teamFingerprint := teamFingerprints[index]
-		if teamFingerprint == "" {
+	teamFingerprints := [3]string{observedFingerprint, credentialFingerprint, searchToolsFingerprint}
+	fingerprintCount := 0
+	var uniqueFingerprints [3]string
+	for _, fp := range teamFingerprints {
+		if fp == "" {
 			continue
 		}
+		dup := false
+		for i := 0; i < fingerprintCount; i++ {
+			if uniqueFingerprints[i] == fp {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			uniqueFingerprints[fingerprintCount] = fp
+			fingerprintCount++
+		}
+	}
+	for index := 0; index < fingerprintCount; index++ {
+		teamFingerprint := uniqueFingerprints[index]
 		key := teamModelRateLimitKey(credential.Provider, teamFingerprint, upstreamModel)
 		value, ok := s.rateLimits[key]
 		if !ok {
@@ -442,10 +457,12 @@ func (s *Service) markTeamModelRateLimit(credential accountdomain.Credential, up
 	if s.rateLimitTeams == nil {
 		s.rateLimitTeams = make(map[uint64]teamRateLimitObservation)
 	}
-	if teamFingerprint != rateLimitTeamFingerprint(credential.TeamID) {
-		s.rateLimitTeams[credential.ID] = teamRateLimitObservation{Fingerprint: teamFingerprint, ExpiresAt: until}
-	} else {
-		delete(s.rateLimitTeams, credential.ID)
+	if !strings.EqualFold(strings.TrimSpace(metadata.Scope), "search_tools") {
+		if teamFingerprint != rateLimitTeamFingerprint(credential.TeamID) {
+			s.rateLimitTeams[credential.ID] = teamRateLimitObservation{Fingerprint: teamFingerprint, ExpiresAt: until}
+		} else {
+			delete(s.rateLimitTeams, credential.ID)
+		}
 	}
 	for existingKey, value := range s.rateLimits {
 		if !now.Before(value.Until) {
@@ -465,6 +482,24 @@ func (s *Service) markTeamModelRateLimit(credential accountdomain.Credential, up
 	s.refreshTeamModelRateLimitStateLocked()
 	s.rateLimitMu.Unlock()
 	return value
+}
+
+func (s *Service) applyConsoleRiskRoutingBlocks(ctx context.Context, requestID string, credential accountdomain.Credential, upstreamModel string) {
+	if s.accounts == nil {
+		return
+	}
+	affectedWebIDs, err := s.accounts.ApplyConsoleRiskRoutingBlocks(ctx, credential.ID, upstreamModel)
+	if err != nil {
+		s.logger.Warn("console_risk_routing_blocks_failed", "request_id", requestID, "account_id", credential.ID, "model", upstreamModel, "error", err)
+	}
+	// Invalidate provider overlays (not full account eviction) so other healthy
+	// models on the same Console/Web accounts remain immediately routable while
+	// blocked models (Console grok-4.7, Web image & grok-chat-build) are skipped
+	// at selection time with zero retries.
+	s.selector.MarkQuotaStateChanged(accountdomain.ProviderConsole)
+	if len(affectedWebIDs) > 0 {
+		s.selector.MarkQuotaStateChanged(accountdomain.ProviderWeb)
+	}
 }
 
 func (s *Service) SetLogger(logger *slog.Logger) {
@@ -1514,6 +1549,9 @@ attemptLoop:
 					goto afterTeamRateLimit
 				}
 				limited := s.markTeamModelRateLimit(credential, route.UpstreamModel, rateLimitMeta, time.Now().UTC())
+				if credential.Provider == accountdomain.ProviderConsole && strings.EqualFold(strings.TrimSpace(rateLimitMeta.Scope), "search_tools") {
+					s.applyConsoleRiskRoutingBlocks(ctx, input.RequestID, credential, route.UpstreamModel)
+				}
 				lastFailure.AccountScoped = false
 				lastFailure.Fingerprint = "429:team_model_rate_limit"
 				lastFailure.RetryAfter = time.Until(limited.Until)

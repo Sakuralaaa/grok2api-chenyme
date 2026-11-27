@@ -816,6 +816,22 @@ type WebAccountSettingsAdapter interface {
 	EnableNSFW(ctx context.Context, credential account.Credential) error
 }
 
+// ConsoleRiskProbeResult classifies the zero-cost Console search-tool probe
+// used to detect risk-routed accounts without consuming tokens or quota.
+type ConsoleRiskProbeResult int
+
+const (
+	ConsoleRiskProbeInconclusive ConsoleRiskProbeResult = iota
+	ConsoleRiskProbeHealthy
+	ConsoleRiskProbeRouted
+)
+
+// ConsoleRiskProbeAdapter performs the zero-cost Console risk-routing probe.
+type ConsoleRiskProbeAdapter interface {
+	Adapter
+	ProbeConsoleRiskRouted(ctx context.Context, credential account.Credential) (ConsoleRiskProbeResult, error)
+}
+
 // ImageGenerationAdapter defines an optional Provider image-generation capability.
 type ImageGenerationAdapter interface {
 	Adapter
@@ -1243,6 +1259,15 @@ func (r *Registry) WebAccountSettings() (WebAccountSettingsAdapter, bool) {
 		return nil, false
 	}
 	result, ok := adapter.(WebAccountSettingsAdapter)
+	return result, ok
+}
+
+func (r *Registry) ConsoleRiskProbe(value account.Provider) (ConsoleRiskProbeAdapter, bool) {
+	adapter, ok := r.Get(value)
+	if !ok {
+		return nil, false
+	}
+	result, ok := adapter.(ConsoleRiskProbeAdapter)
 	return result, ok
 }
 
