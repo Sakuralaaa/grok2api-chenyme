@@ -147,11 +147,18 @@ export function ConsoleQuota({ windows, locale }: { windows: NonNullable<Account
   );
 }
 
-export function WebQuota({ windows, locale }: { windows: NonNullable<AccountDTO["quotaWindows"]>; locale: string; tier?: AccountDTO["webTier"] }) {
+export function WebQuota({ windows, locale, tier }: { windows: NonNullable<AccountDTO["quotaWindows"]>; locale: string; tier?: AccountDTO["webTier"] }) {
   const { t } = useTranslation();
   if (windows.length === 0) return <span className="text-xs text-muted-foreground">{t("accounts.quotaNotSynced")}</span>;
   const windowsByMode = new Map(windows.map((window) => [window.mode, window]));
-  const imagineWindows = imagineWindowsOf(windows);
+  const isPaidTier = tier === "super" || tier === "heavy";
+  // Basic 账号在 /rest/media/imagine/quota_info 中返回的 imagePro/video720p
+  // available=false、remainingQueries=0 表示套餐不含该付费产品，而非额度已耗尽冷却。
+  // 仅当付费套餐或上游确实存在可用/有总额度的 Imagine 窗口时展示右侧 Imagine 栏。
+  const imagineWindows = imagineWindowsOf(windows).filter(
+    (window) => isPaidTier || window.remaining > 0 || window.total > 0,
+  );
+  const fastCoversLiteImage = !isPaidTier && !imagineWindows.some((window) => window.mode === "image_pro");
   const weekly = windowsByMode.get("weekly");
 
   const mainBlock = (() => {
@@ -163,13 +170,17 @@ export function WebQuota({ windows, locale }: { windows: NonNullable<AccountDTO[
     if (modes.length === 0) return <span className="text-xs text-muted-foreground">{t("accounts.quotaNotSynced")}</span>;
     if (modes.length === 1) {
       const only = windowsByMode.get(modes[0])!;
-      return <WebQuotaMode mode={formatWebQuotaMode(modes[0])} window={only} locale={locale} recoveryProbe={only.remaining === 0} />;
+      const isFastImage = fastCoversLiteImage && modes[0] === "fast";
+      const label = isFastImage ? t("accounts.webQuotaModeFastImage") : formatWebQuotaMode(modes[0]);
+      return <WebQuotaMode mode={label} window={only} locale={locale} recoveryProbe={only.remaining === 0} note={isFastImage ? t("accounts.webModeFastImageHint") : undefined} />;
     }
     return (
       <div className="grid w-full min-w-0 divide-x divide-border/70" style={{ gridTemplateColumns: `repeat(${modes.length}, minmax(0, 1fr))` }}>
         {modes.map((mode) => {
           const window = windowsByMode.get(mode)!;
-          return <WebQuotaMode key={mode} mode={formatWebQuotaMode(mode)} window={window} locale={locale} compact recoveryProbe={window.remaining === 0} />;
+          const isFastImage = fastCoversLiteImage && mode === "fast";
+          const label = isFastImage ? t("accounts.webQuotaModeFastImage") : formatWebQuotaMode(mode);
+          return <WebQuotaMode key={mode} mode={label} window={window} locale={locale} compact recoveryProbe={window.remaining === 0} note={isFastImage ? t("accounts.webModeFastImageHint") : undefined} />;
         })}
       </div>
     );
@@ -259,7 +270,7 @@ function WeeklyWebQuota({ window, locale, t }: { window: WebQuotaWindow; locale:
   );
 }
 
-function WebQuotaMode({ mode, window, locale, compact = false, recoveryProbe = false }: { mode: string; window: WebQuotaWindow; locale: string; compact?: boolean; recoveryProbe?: boolean }) {
+function WebQuotaMode({ mode, window, locale, compact = false, recoveryProbe = false, note }: { mode: string; window: WebQuotaWindow; locale: string; compact?: boolean; recoveryProbe?: boolean; note?: string }) {
   const { t } = useTranslation();
   const used = Math.max(0, window.total - window.remaining);
   const percent = window.total > 0 ? Math.max(0, Math.min(100, used / window.total * 100)) : 0;
@@ -271,7 +282,11 @@ function WebQuotaMode({ mode, window, locale, compact = false, recoveryProbe = f
           <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary" style={{ width: `${percent}%` }} /></div>
         </button>
       </TooltipTrigger>
-      <TooltipContent><div>{t("accounts.webModeQuotaRemaining", { mode, remaining: formatNumber(window.remaining, locale, 0) })}</div><div className="text-muted-foreground">{window.resetAt ? recoveryProbe ? t("console.recoveryProbeAt", { time: formatDateTime(window.resetAt, locale) }) : t("accounts.quotaResetAt", { time: formatDateTime(window.resetAt, locale) }) : t("accounts.quotaResetUnknown")}</div></TooltipContent>
+      <TooltipContent>
+        <div>{t("accounts.webModeQuotaRemaining", { mode, remaining: formatNumber(window.remaining, locale, 0) })}</div>
+        {note ? <div className="text-muted-foreground">{note}</div> : null}
+        <div className="text-muted-foreground">{window.resetAt ? recoveryProbe ? t("console.recoveryProbeAt", { time: formatDateTime(window.resetAt, locale) }) : t("accounts.quotaResetAt", { time: formatDateTime(window.resetAt, locale) }) : t("accounts.quotaResetUnknown")}</div>
+      </TooltipContent>
     </Tooltip>
   );
 }

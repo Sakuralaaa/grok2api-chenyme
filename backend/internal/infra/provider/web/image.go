@@ -751,7 +751,19 @@ func (a *Adapter) generateWSImageAttempt(ctx context.Context, request provider.I
 			continue
 		}
 		if message["type"] == "error" {
-			upstreamErr := fmt.Errorf("Imagine WebSocket 返回错误")
+			errCode, errMsg, rateLimited := parseImagineWSError(message)
+			if rateLimited {
+				a.egress.Feedback(context.WithoutCancel(ctx), lease.NodeID, http.StatusTooManyRequests, nil)
+				if errMsg == "" {
+					errMsg = "Grok Imagine 速率限制中，请稍后重试"
+				}
+				return jsonProviderResponse(http.StatusTooManyRequests, map[string]any{"error": map[string]any{
+					"message": errMsg,
+					"type":    "rate_limit_error",
+					"code":    "rate_limit_exceeded",
+				}}), nil
+			}
+			upstreamErr := formatImagineWSError(errCode, errMsg)
 			a.egress.Feedback(context.WithoutCancel(ctx), lease.NodeID, 0, upstreamErr)
 			return nil, upstreamErr
 		}
@@ -1640,8 +1652,13 @@ func (a *Adapter) streamImagineImages(ctx context.Context, writer *io.PipeWriter
 			continue
 		}
 		if message["type"] == "error" {
-			upstreamErr := fmt.Errorf("Imagine WebSocket 返回错误")
-			a.egress.Feedback(context.WithoutCancel(ctx), lease.NodeID, 0, upstreamErr)
+			errCode, errMsg, rateLimited := parseImagineWSError(message)
+			upstreamErr := formatImagineWSError(errCode, errMsg)
+			status := 0
+			if rateLimited {
+				status = http.StatusTooManyRequests
+			}
+			a.egress.Feedback(context.WithoutCancel(ctx), lease.NodeID, status, upstreamErr)
 			_ = writer.CloseWithError(upstreamErr)
 			return
 		}
@@ -1865,6 +1882,30 @@ func imagineResetMessage() map[string]any {
 
 func imagineRequestMessage(id, prompt, ratio string, nsfw, pro bool, generations int) map[string]any {
 	return map[string]any{"type": "conversation.item.create", "timestamp": time.Now().UnixMilli(), "item": map[string]any{"type": "message", "content": []any{map[string]any{"requestId": id, "text": prompt, "type": "input_text", "properties": map[string]any{"section_count": 0, "is_kids_mode": false, "enable_nsfw": nsfw, "skip_upsampler": false, "enable_side_by_side": true, "is_initial": false, "aspect_ratio": ratio, "enable_pro": pro, "num_generations": generations}}}}}
+}
+
+func parseImagineWSError(message map[string]any) (string, string, bool) {
+	errCode := strings.TrimSpace(firstString(message, "err_code", "code"))
+	errMsg := strings.TrimSpace(firstString(message, "err_msg", "message"))
+	lowerCode := strings.ToLower(errCode)
+	lowerMsg := strings.ToLower(errMsg)
+	rateLimited := lowerCode == "rate_limit_exceeded" ||
+		lowerCode == "usage_limit_reached" ||
+		strings.Contains(lowerMsg, "rate limit")
+	return errCode, errMsg, rateLimited
+}
+
+func formatImagineWSError(errCode, errMsg string) error {
+	switch {
+	case errCode != "" && errMsg != "":
+		return fmt.Errorf("Imagine WebSocket 返回错误 (%s): %s", errCode, errMsg)
+	case errMsg != "":
+		return fmt.Errorf("Imagine WebSocket 返回错误: %s", errMsg)
+	case errCode != "":
+		return fmt.Errorf("Imagine WebSocket 返回错误 (%s)", errCode)
+	default:
+		return fmt.Errorf("Imagine WebSocket 返回错误")
+	}
 }
 
 func resolveImageAspectRatio(aspectRatio, size string) (string, error) {

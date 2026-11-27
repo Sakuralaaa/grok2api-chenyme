@@ -664,3 +664,22 @@ func TestWebTierFromSubscriptions(t *testing.T) {
 		})
 	}
 }
+
+func TestParseImagineWSError(t *testing.T) {
+	code, msg, rateLimited := parseImagineWSError(map[string]any{
+		"type":     "error",
+		"err_code": "rate_limit_exceeded",
+		"err_msg":  "Image rate limit exceeded",
+	})
+	if code != "rate_limit_exceeded" || msg != "Image rate limit exceeded" || !rateLimited {
+		t.Fatalf("got (%q, %q, %v)", code, msg, rateLimited)
+	}
+	code, msg, rateLimited = parseImagineWSError(map[string]any{
+		"type":     "error",
+		"err_code": "internal_error",
+		"err_msg":  "upstream failure",
+	})
+	if rateLimited || !strings.Contains(formatImagineWSError(code, msg).Error(), "internal_error") {
+		t.Fatalf("got (%q, %q, %v)", code, msg, rateLimited)
+	}
+}
